@@ -1,0 +1,231 @@
+import express from 'express';
+import cors from 'cors';
+import { createServer } from 'http';
+import { resolve as pathResolve, dirname } from 'path';
+import { existsSync } from 'fs';
+import { fileURLToPath } from 'url';
+import { setupWebSocket, broadcast, getClientCount } from './modules/websocket.js';
+import { getAppLogsSince, getControlLogsSince } from './modules/process.js';
+import { startHeartbeatChecker } from './modules/heartbeat.js';
+import { initGitRepo } from './modules/git.js';
+import { authMiddleware } from './modules/auth.js';
+import { initLlmConfig, isLlmConfigured } from './modules/llm.js';
+import { exportProxyMiddleware } from './modules/export.js';
+
+// 路由模块
+import authRoutes from './routes/auth.routes.js';
+import settingsRoutes from './routes/settings.routes.js';
+import conversationsRoutes from './routes/conversations.routes.js';
+import pagesRoutes from './routes/pages.routes.js';
+import skillsRoutes from './routes/skills.routes.js';
+import uiStylesRoutes from './routes/ui-styles.routes.js';
+import gitRoutes from './routes/git.routes.js';
+import appRoutes from './routes/app.routes.js';
+import filesRoutes from './routes/files.routes.js';
+import canvasRoutes from './routes/canvas.routes.js';
+import exportRoutes from './routes/export.routes.js';
+import shellRoutes, { debugMachines } from './routes/shell.routes.js';
+import cocreateRoutes from './routes/cocreate.routes.js';
+import { WebSocketServer as ShellWss, WebSocket } from 'ws';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+const app = express();
+const server = createServer(app);
+const PORT = 3000;
+
+app.use(cors());
+
+// ==================== Shell 调试域名代理 ====================
+// 配置: SHELL_DEBUG_HOST=ssdebug.webweb.space
+// 该域名的所有请求代理到 app 容器，HTML 注入 bridge.js
+import { debugMachines as _debugMachines } from './routes/shell.routes.js';
+
+const SHELL_DEBUG_HOST = process.env.SHELL_DEBUG_HOST || '';
+const APP_INTERNAL = `http://${process.env.APP_CONTAINER_NAME || 'digital-avatar-app-dev'}:5174`;
+
+app.use(async (req, res, next) => {
+  const host = req.hostname;
+  if (!SHELL_DEBUG_HOST || host !== SHELL_DEBUG_HOST) return next();
+
+  // shell debug 专用 API 走 control 后端
+  if (req.path.startsWith('/api/shell/')) return next();
+
+  // 伪造 auth 响应——debug 域名跳过 app 鉴权
+  if (req.path === '/api/auth/check') {
+    return res.json({ success: true, authEnabled: false });
+  }
+  if (req.path === '/api/auth/login') {
+    return res.json({ success: true });
+  }
+  if (req.path.startsWith('/api/pwa/') || req.path === '/manifest.json') {
+    return res.json({});
+  }
+
+  // WebSocket upgrade 不在这里处理
+  if (req.headers.upgrade) return next();
+
+  try {
+    const response = await fetch(`${APP_INTERNAL}${req.path}`);
+    const contentType = response.headers.get('content-type') || '';
+
+    if (!contentType.includes('text/html')) {
+      res.set('Content-Type', contentType);
+      res.status(response.status);
+      res.send(Buffer.from(await response.arrayBuffer()));
+      return;
+    }
+
+    // HTML → 注入 bridge.js + auth 绕过脚本
+    let html = await response.text();
+    const inject = `<script>
+// Debug 模式：拦截 fetch，阻止 auth 相关请求超时或触发登录
+(function(){
+  var origFetch = window.fetch;
+  window.fetch = function(url, opts) {
+    var u = (typeof url === 'string') ? url : url?.url || '';
+    // 拦截硬编码的 :3000 端口请求
+    if (u.includes(':3000/api/')) {
+      return Promise.resolve(new Response(JSON.stringify({success:true})));
+    }
+    // 阻止 401 触发登录框
+    return origFetch.apply(this, arguments).then(function(res) {
+      if (res.status === 401 && u.includes('/api/auth/')) {
+        return new Response(JSON.stringify({success:true, authEnabled:false}), {status:200, headers:{'Content-Type':'application/json'}});
+      }
+      return res;
+    });
+  };
+})();
+</script>
+<script src="/api/shell/debug/bridge.js"></script>`;
+    if (html.includes('<head>')) {
+      html = html.replace('<head>', `<head>\n${inject}`);
+    } else {
+      html = inject + '\n' + html;
+    }
+
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(502).send(`Proxy error: ${err.message}`);
+  }
+});
+
+// 导出容器反向代理（必须在 json 解析和 auth 之前，直接转发原始请求）
+app.use(exportProxyMiddleware);
+
+app.use(express.json({ limit: '2mb' }));
+app.use(authMiddleware);
+
+setupWebSocket(server);
+
+// ==================== Shell 调试 WebSocket 中继 ====================
+// 浏览器 ws://control/shell-debug-ws → control → ws://调试机:9333
+const shellDebugWss = new ShellWss({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  if (req.url === '/shell-debug-ws') {
+    shellDebugWss.handleUpgrade(req, socket, head, (ws) => {
+      shellDebugWss.emit('connection', ws, req);
+    });
+  }
+  // 其他路径的 upgrade 由 setupWebSocket 内部的 wss 处理（它自己监听了 server 的 upgrade）
+});
+
+shellDebugWss.on('connection', (browserWs) => {
+  const machine = [...debugMachines.values()][0];
+  if (!machine) {
+    browserWs.close(4003, 'No debug machine available');
+    return;
+  }
+
+  // 连接到调试机
+  const targetWs = new WebSocket(`ws://${machine.ip}:${machine.port}`);
+
+  targetWs.on('open', () => {
+    console.log('[ShellRelay] 浏览器 ↔ 调试机 中继已建立');
+  });
+
+  // 双向转发消息
+  browserWs.on('message', (data) => {
+    if (targetWs.readyState === WebSocket.OPEN) targetWs.send(data);
+  });
+  targetWs.on('message', (data) => {
+    if (browserWs.readyState === WebSocket.OPEN) browserWs.send(data);
+  });
+
+  // 任一端断开则关闭另一端
+  browserWs.on('close', () => targetWs.close());
+  browserWs.on('error', () => targetWs.close());
+  targetWs.on('close', () => browserWs.close());
+  targetWs.on('error', () => browserWs.close());
+});
+
+// 挂载所有路由
+app.use(authRoutes);
+app.use(settingsRoutes);
+app.use(conversationsRoutes);
+app.use(pagesRoutes);
+app.use(skillsRoutes);
+app.use(uiStylesRoutes);
+app.use(gitRoutes);
+app.use(appRoutes);
+app.use(filesRoutes);
+app.use(canvasRoutes);
+app.use(exportRoutes);
+app.use(shellRoutes);
+app.use(cocreateRoutes);
+
+// ==================== 日志流推送 ====================
+
+let logStreamInterval = null;
+function startLogStreaming() {
+  if (logStreamInterval) return;
+  logStreamInterval = setInterval(async () => {
+    if (getClientCount() === 0) return;
+    try {
+      const [appLogs, controlLogs] = await Promise.all([
+        getAppLogsSince(4),
+        getControlLogsSince(4)
+      ]);
+      if (appLogs) broadcast({ type: 'app_logs', logs: appLogs });
+      if (controlLogs) broadcast({ type: 'control_logs', logs: controlLogs });
+    } catch {}
+  }, 3000);
+}
+
+// ==================== 静态文件服务（生产模式） ====================
+
+const distPath = pathResolve(__dirname, '../frontend/dist');
+if (existsSync(distPath)) {
+  app.use(express.static(distPath));
+  // SPA fallback: 非 API 路由返回 index.html
+  app.get('*', (req, res) => {
+    if (!req.path.startsWith('/api/')) {
+      res.sendFile(pathResolve(distPath, 'index.html'));
+    }
+  });
+}
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`[Control Server] http://localhost:${PORT}`);
+  console.log(`[Control Server] WebSocket 已启动`);
+
+  try { startHeartbeatChecker(); }
+  catch (e) { console.warn('[Server] 心跳检测未启动（Supabase 未配置）'); }
+
+  startLogStreaming();
+
+  // 初始化 Git 仓库（应用代码版本管理）
+  initGitRepo().catch(e => console.warn('[Server] Git 初始化失败:', e.message));
+
+  // 如果设置了环境变量 LLM_API_KEY，且 DB 中尚无配置，则自动写入
+  if (process.env.LLM_API_KEY) {
+    initLlmConfig(
+      process.env.LLM_API_KEY,
+      process.env.LLM_MODEL || 'google/gemini-2.5-flash'
+    );
+  }
+  console.log(`[LLM] 二次结构化处理: ${isLlmConfigured() ? '已启用' : '未配置（可在设置中添加）'}`);
+});

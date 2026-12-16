@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#dc4a1a"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0, 30)">
+  <!-- 左钳子 -->
+  <path d="M148 220 Q100 170 70 120 Q55 88 30 78 Q10 72 18 52 Q28 32 55 42 Q80 52 90 80 Q105 55 130 48 Q155 42 162 62 Q168 82 148 95 Q125 110 115 135 Q108 155 130 178 Z" fill="url(#cg)"/>
+  <!-- 右钳子 -->
+  <path d="M364 220 Q412 170 442 120 Q457 88 482 78 Q502 72 494 52 Q484 32 457 42 Q432 52 422 80 Q407 55 382 48 Q357 42 350 62 Q344 82 364 95 Q387 110 397 135 Q404 155 382 178 Z" fill="url(#cg)"/>
+  <!-- 身体 -->
+  <ellipse cx="256" cy="280" rx="135" ry="105" fill="url(#cg)"/>
+  <!-- 眼睛底座 -->
+  <ellipse cx="256" cy="195" rx="90" ry="40" fill="url(#cg)"/>
+  <!-- 左眼柄 -->
+  <line x1="195" y1="190" x2="168" y2="138" stroke="url(#cg)" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="168" cy="130" r="24" fill="url(#cg)"/>
+  <circle cx="168" cy="130" r="12" fill="white"/>
+  <circle cx="172" cy="128" r="6" fill="#1c1917"/>
+  <!-- 右眼柄 -->
+  <line x1="317" y1="190" x2="344" y2="138" stroke="url(#cg)" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="344" cy="130" r="24" fill="url(#cg)"/>
+  <circle cx="344" cy="130" r="12" fill="white"/>
+  <circle cx="340" cy="128" r="6" fill="#1c1917"/>
+  <!-- 嘴 -->
+  <path d="M232 310 Q256 325 280 310" fill="none" stroke="#c2410c" stroke-width="5" stroke-linecap="round"/>
+  <!-- 左腿 -->
+  <line x1="145" y1="265" x2="58" y2="235" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="58" y1="235" x2="20" y2="270" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <line x1="138" y1="300" x2="48" y2="305" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="48" y1="305" x2="15" y2="345" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <line x1="145" y1="340" x2="60" y2="375" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="60" y1="375" x2="32" y2="420" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <!-- 右腿 -->
+  <line x1="367" y1="265" x2="454" y2="235" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="454" y1="235" x2="492" y2="270" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <line x1="374" y1="300" x2="464" y2="305" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="464" y1="305" x2="497" y2="345" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <line x1="367" y1="340" x2="452" y2="375" stroke="url(#cg)" stroke-width="16" stroke-linecap="round"/>
+  <line x1="452" y1="375" x2="480" y2="420" stroke="url(#cg)" stroke-width="12" stroke-linecap="round"/>
+  <!-- 腹部纹理 -->
+  <ellipse cx="256" cy="290" rx="75" ry="55" fill="none" stroke="#ea580c" stroke-width="3" opacity="0.4"/>
+  <line x1="220" y1="265" x2="292" y2="265" stroke="#ea580c" stroke-width="2" opacity="0.3" stroke-linecap="round"/>
+  <line x1="210" y1="290" x2="302" y2="290" stroke="#ea580c" stroke-width="2" opacity="0.3" stroke-linecap="round"/>
+  <line x1="218" y1="315" x2="294" y2="315" stroke="#ea580c" stroke-width="2" opacity="0.3" stroke-linecap="round"/>
+  </g>
+</svg>

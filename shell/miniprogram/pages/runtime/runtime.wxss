@@ -1,0 +1,29 @@
+.error-page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  padding: 60rpx;
+  text-align: center;
+}
+
+.error-title {
+  font-size: 36rpx;
+  font-weight: 700;
+  margin-bottom: 16rpx;
+}
+
+.error-msg {
+  font-size: 28rpx;
+  color: #e53e3e;
+  margin-bottom: 16rpx;
+}
+
+.error-url {
+  font-size: 24rpx;
+  color: #888;
+  font-family: monospace;
+  word-break: break-all;
+  margin-bottom: 40rpx;
+}

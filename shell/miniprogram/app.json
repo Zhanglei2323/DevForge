@@ -1,0 +1,13 @@
+{
+  "pages": [
+    "pages/login/login",
+    "pages/picker/picker",
+    "pages/runtime/runtime"
+  ],
+  "window": {
+    "navigationBarBackgroundColor": "#1a1a1a",
+    "navigationBarTitleText": "Self Shell",
+    "navigationBarTextStyle": "white",
+    "backgroundColor": "#fcfbf9"
+  }
+}

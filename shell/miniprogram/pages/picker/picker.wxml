@@ -1,0 +1,56 @@
+<view class="picker-page">
+  <!-- Search -->
+  <view class="search-bar">
+    <input class="input" value="{{searchQuery}}" bindinput="onSearchInput" placeholder="搜索应用或输入路径..." bindconfirm="handleCustomPath" />
+  </view>
+
+  <!-- Recent -->
+  <view wx:if="{{recentPaths.length && !searchQuery}}" class="section">
+    <text class="section-title">最近使用</text>
+    <view class="path-list">
+      <view wx:for="{{recentPaths}}" wx:key="*this" class="path-card recent" bindtap="onSelectPath" data-path="{{item}}">
+        <text class="path-text">{{item}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- All Apps -->
+  <view class="section">
+    <text class="section-title">{{searchQuery ? '搜索结果' : '全部应用'}}</text>
+
+    <view wx:if="{{loading}}" class="status-msg">
+      <text>加载中...</text>
+    </view>
+
+    <view wx:elif="{{filteredPages.length === 0}}" class="status-msg">
+      <text>未找到应用</text>
+      <button wx:if="{{searchQuery}}" class="btn-primary btn-small" bindtap="handleCustomPath">
+        打开 "{{searchQuery}}"
+      </button>
+    </view>
+
+    <view wx:else class="path-list">
+      <view wx:for="{{filteredPages}}" wx:key="id" class="path-card" bindtap="onSelectPath" data-path="{{item.routePath}}">
+        <view class="card-header">
+          <text class="card-title">{{item.title}}</text>
+          <view class="status-dot {{item.status}}"></view>
+        </view>
+        <text class="card-path">{{item.routePath}}</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- Custom Path -->
+  <view class="section">
+    <text class="section-title">自定义路径</text>
+    <view class="row">
+      <input class="input mono flex-1" value="{{customPath}}" bindinput="onCustomInput" placeholder="/my-app" bindconfirm="handleCustomPath" />
+      <button class="btn-primary btn-go" bindtap="handleCustomPath">打开</button>
+    </view>
+  </view>
+
+  <!-- Logout -->
+  <view class="footer">
+    <button class="btn-logout" bindtap="handleLogout">退出登录</button>
+  </view>
+</view>

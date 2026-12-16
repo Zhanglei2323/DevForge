@@ -1,0 +1,11 @@
+<!-- web-view 全屏加载应用页面 -->
+<!-- 页面内 JS 可通过 wx.miniProgram.postMessage 与小程序通信 -->
+<!-- 小程序原生能力通过 JSSDK 桥接 -->
+<web-view wx:if="{{appUrl}}" src="{{appUrl}}" bindmessage="onWebViewMessage" binderror="onWebViewError"></web-view>
+
+<view wx:if="{{error}}" class="error-page">
+  <text class="error-title">加载失败</text>
+  <text class="error-msg">{{error}}</text>
+  <text class="error-url">{{appUrl}}</text>
+  <button class="btn-primary" bindtap="goBack">返回选择</button>
+</view>

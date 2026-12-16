@@ -1,0 +1,28 @@
+appId: com.selfsystem.shell
+productName: Self Shell
+copyright: Copyright 2026
+
+directories:
+  output: release
+
+files:
+  - dist/**/*
+  - node_modules/**/*
+  - package.json
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: assets/icon.svg
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+
+extraResources:
+  - from: node-portable/
+    to: node-portable/
+    filter:
+      - "**/*"

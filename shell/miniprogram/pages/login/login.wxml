@@ -1,0 +1,27 @@
+<view class="login-page">
+  <view class="login-card">
+    <text class="title">Self Shell</text>
+    <text class="subtitle">连接到你的 self-system</text>
+
+    <view class="field">
+      <text class="label">系统地址</text>
+      <input class="input" value="{{systemUrl}}" bindinput="onUrlInput" placeholder="http://192.168.1.100:43000" />
+    </view>
+
+    <view class="field">
+      <text class="label">用户名</text>
+      <input class="input" value="{{username}}" bindinput="onUsernameInput" placeholder="admin" />
+    </view>
+
+    <view class="field">
+      <text class="label">密码</text>
+      <input class="input" value="{{password}}" bindinput="onPasswordInput" placeholder="password" password="true" />
+    </view>
+
+    <text wx:if="{{error}}" class="error">{{error}}</text>
+
+    <button class="btn-primary" bindtap="handleLogin" disabled="{{loading}}">
+      {{loading ? '连接中...' : '连接'}}
+    </button>
+  </view>
+</view>
