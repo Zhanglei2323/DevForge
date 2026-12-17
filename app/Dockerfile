@@ -4,9 +4,9 @@ FROM node:20-alpine
 # 安装必要工具（含编译工具，以支持原生 npm 模块）
 RUN apk add --no-cache bash curl dos2unix python3 make g++
 
-# 安装 pnpm
+# 安装 pnpm（固定到 10.x，与 control 镜像及项目锁文件 lockfileVersion 9.0 保持一致）
 RUN --mount=type=cache,target=/root/.npm \
-    npm install -g pnpm
+    npm install -g pnpm@10
 
 # CI 模式避免 pnpm 交互提示
 ENV CI=true

@@ -6,3 +6,7 @@ ref/
 .vscode
 **/dist
 .claude
+# 真实环境配置含密钥，不得进入镜像层（环境变量由 docker-compose 的 environment 注入）；仅保留 .env.example 模板
+.env
+.env.*
+!.env.example

@@ -7,7 +7,8 @@ services:
       dockerfile: Dockerfile
     container_name: digital-avatar-control
     ports:
-      - "${CONTROL_PORT:-42617}:3000"   # 控制后端 (API + WebSocket + 静态前端)
+      # BIND_HOST：宿主机监听地址。默认 0.0.0.0（与原始行为一致）；经 Nginx / SSH 转发访问时设为 127.0.0.1
+      - "${BIND_HOST:-0.0.0.0}:${CONTROL_PORT:-42617}:3000"   # 控制后端 (API + WebSocket + 静态前端)
     volumes:
       # 共享应用代码 volume（Claude Code 在此修改文件）
       - app-data:/app/app
@@ -60,8 +61,8 @@ services:
       dockerfile: app/Dockerfile
     container_name: digital-avatar-app-dev
     ports:
-      - "${APP_BACKEND_PORT:-53783}:3001"   # 应用后端
-      - "${APP_FRONTEND_PORT:-53781}:5174"   # 应用前端
+      - "${BIND_HOST:-0.0.0.0}:${APP_BACKEND_PORT:-53783}:3001"   # 应用后端
+      - "${BIND_HOST:-0.0.0.0}:${APP_FRONTEND_PORT:-53781}:5174"   # 应用前端
     volumes:
       # 共享应用代码 volume（运行代码来自此处）
       - app-data:/app
@@ -84,7 +85,7 @@ services:
     container_name: digital-avatar-app-prod
     entrypoint: ["/entrypoint-prod.sh"]
     ports:
-      - "${APP_PROD_PORT:-53780}:3001"   # 应用后端（含静态前端）
+      - "${BIND_HOST:-0.0.0.0}:${APP_PROD_PORT:-53780}:3001"   # 应用后端（含静态前端）
     volumes:
       # 共享应用代码 volume（启动时构建，不会热更新）
       - app-data:/app

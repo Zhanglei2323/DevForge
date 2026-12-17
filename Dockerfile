@@ -46,8 +46,10 @@ ENV LANG=en_US.UTF-8
 ENV LC_ALL=en_US.UTF-8
 
 # 安装 pnpm、serve（静态文件服务）、Claude Code CLI
+# pnpm 固定到 10.x：项目通过 package.json 的 pnpm.onlyBuiltDependencies 批准原生模块构建，
+# pnpm 11+ 不再读取该字段并把被忽略的构建脚本视为错误（ERR_PNPM_IGNORED_BUILDS），会导致安装失败
 RUN --mount=type=cache,target=/root/.npm \
-    npm install -g pnpm serve @anthropic-ai/claude-code
+    npm install -g pnpm@10 serve @anthropic-ai/claude-code
 
 # 创建非 root 用户（--dangerously-skip-permissions 不允许 root）
 RUN useradd -m -d /home/claude -s /bin/bash claude
