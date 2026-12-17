@@ -1,0 +1,157 @@
+# =============================================================================
+#  Self-System 反向代理 · 公网模式示例（域名 + HTTPS）
+#
+#  适用：原生 Nginx（安装到 /etc/nginx/conf.d/self-system.conf 或 sites-available）
+#        宝塔面板（在「网站 → 设置 → 配置文件」中粘贴，见文末步骤）
+#
+#  本文件是示例，不是可直接启用的配置。使用前必须替换：
+#      control.example.com / app.example.com   两个域名（必须在同一主域下，原因见下）
+#      /etc/letsencrypt/live/...               证书路径（宝塔为 /www/server/panel/vhost/cert/<站点名>/fullchain.pem）
+#      42617 / 53781 / 53780                   .env 中的端口（BIND_HOST 保持 127.0.0.1，容器端口不对外）
+#
+#  与回环模式（self-system.conf）的差别：
+#    - 监听 0.0.0.0 的 80/443，按域名分流；HTTP 全部跳转 HTTPS
+#    - 不做 /api/config 改写：公网模式下应直接把 .env 的 APP_EXTERNAL_URL 设为
+#      https://app.example.com（随后执行 docker compose up -d control 使其生效）
+#    - 浏览器页面是 https，控制台与 HMR 会自动改连 wss://，同样由 Upgrade 转发处理
+#
+#  为什么两个域名必须在同一主域下：
+#    控制台用 iframe 嵌入应用预览，应用有自己独立的登录 Cookie（SameSite=Lax）。
+#    跨站的 iframe 不会携带这种 Cookie，预览会一直停在登录页；同一主域的子域之间则可以。
+#    如果控制台与应用使用端口号区分的同一主机名（如 SSH 转发），同样属于同站。
+#
+#  已知限制（需要改源码才能解决，未在本次变更范围内）：
+#    应用与控制台在设置登录 Cookie 时以 req.secure 判断是否加 Secure 标记，而服务端没有
+#    信任代理的 X-Forwarded-Proto，因此经 HTTPS 访问时 Cookie 仍不带 Secure。功能不受影响。
+# =============================================================================
+
+# ---------------------------------------------------------------- 公共段：整个 Nginx 只能出现一次
+# 宝塔环境：粘贴到「控制台站点」配置文件的最顶部（所有 server 块之外）。
+# 变量名带 self_system_ 前缀，不会与宝塔全局 proxy.conf 里的 $connection_upgrade 冲突。
+map $http_upgrade $self_system_connection {
+    default upgrade;
+    ''      "";
+}
+
+upstream self_system_control { server 127.0.0.1:42617; keepalive 16; }
+upstream self_system_app_dev { server 127.0.0.1:53781; keepalive 16; }
+upstream self_system_app_prod { server 127.0.0.1:53780; keepalive 16; }
+
+# ---------------------------------------------------------------- 控制台站点：control.example.com
+server {
+    listen 80;
+    server_name control.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    # Nginx >= 1.25.1 可以在这里另加一行「http2 on;」。1.24 没有这条指令（加了会导致整个配置加载失败），
+    # 而且 WebSocket 走 HTTP/1.1 升级，不依赖 HTTP/2，所以这里默认不加。
+    server_name control.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/control.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/control.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+    client_max_body_size 64m;
+
+    # 不向浏览器暴露后端框架标识（X-Powered-By: Express）
+    proxy_hide_header X-Powered-By;
+
+    # 未鉴权且默认用不到的 Shell 调试接口：对公网必须拦截（原因见 self-system.conf）
+    location = /shell-debug-ws { return 403; }
+    location ~ ^/api/shell/debug/(register|heartbeat)$ { return 403; }
+    location = /api/shell/debug/machines { return 403; }
+
+    location / {
+        # 注意：location 里只要出现 add_header，就不会再继承 server 级的 add_header，所以这里要重复 HSTS
+        add_header Strict-Transport-Security "max-age=31536000" always;
+
+        proxy_pass http://self_system_control;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $self_system_connection;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    location /assets/ {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+
+        proxy_pass http://self_system_control;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_hide_header Cache-Control;
+        proxy_hide_header X-Powered-By;
+        access_log off;
+    }
+}
+
+# ---------------------------------------------------------------- 应用站点：app.example.com
+# 下面代理的是开发模式（Vite + HMR），与原始架构一致。需要发布为生产模式时，
+# 把两处 self_system_app_dev 换成 self_system_app_prod，并在站点里追加与控制台相同的 /assets/ 缓存规则。
+server {
+    listen 80;
+    server_name app.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    # Nginx >= 1.25.1 可以在这里另加一行「http2 on;」。1.24 没有这条指令（加了会导致整个配置加载失败），
+    # 而且 WebSocket 走 HTTP/1.1 升级，不依赖 HTTP/2，所以这里默认不加。
+    server_name app.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/app.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    server_tokens off;
+    client_max_body_size 64m;
+
+    # 不向浏览器暴露后端框架标识（X-Powered-By: Express）
+    proxy_hide_header X-Powered-By;
+
+    location / {
+        add_header Strict-Transport-Security "max-age=31536000" always;
+
+        proxy_pass http://self_system_app_dev;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $self_system_connection;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+}
+
+# =============================================================================
+#  宝塔面板部署步骤
+#   1. 宝塔 → 网站 → 添加站点：分别添加 control.example.com 与 app.example.com（纯静态，不含 PHP）。
+#   2. 两个站点 → 设置 → SSL → Let's Encrypt：申请并开启证书，然后开启「强制 HTTPS」。
+#   3. 打开 control.example.com 的配置文件：
+#        - 把上面「公共段」（map + 三个 upstream）粘贴到文件最顶部；
+#        - 保留宝塔自己生成的 #SSL-START … #SSL-END 等注释块，把其余 location（包括 enable-php、
+#          默认的 location / 与静态资源缓存规则）替换为上面控制台站点的 location 部分；
+#        - 删除宝塔为站点自动加的 SSL 证书路径以外的重复 ssl_* 行。
+#   4. app.example.com 同理，但不要再粘贴公共段（否则会报 duplicate），只替换 location 部分。
+#   5. 保存时宝塔会执行 nginx -t；通过后，在 .env 中设置
+#          APP_EXTERNAL_URL=https://app.example.com
+#          APP_PROD_EXTERNAL_URL=https://app.example.com   （应用改用生产模式时）
+#      然后在仓库目录执行 docker compose up -d control（会重建控制容器，进行中的任务会被中断）。
+#   6. 验证：python3 -I -B deploy/tests/nginx_checks.py --nginx https://control.example.com \
+#               --nginx-app https://app.example.com
+# =============================================================================

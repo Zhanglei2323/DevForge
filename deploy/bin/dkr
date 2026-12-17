@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 以 docker 组身份执行 docker（当前会话早于加组时使用）。
+# sg -c 只接受一个命令字符串且不传位置参数，所以这里把每个参数做单引号转义后拼成一条命令。
+if docker ps >/dev/null 2>&1; then exec docker "$@"; fi
+cmd="docker"
+for a in "$@"; do
+  cmd+=" '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"
+done
+exec sg docker -c "$cmd"
