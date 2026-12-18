@@ -22,7 +22,9 @@ router.post('/api/pages/:id/export', async (req, res) => {
 // 列出所有导出
 router.get('/api/exports', (req, res) => {
   try {
-    const data = listExports();
+    // 导出记录里存有用户填写的外部数据库密钥：列表接口不返回明文，只告知是否已配置
+    // （界面只展示导出容器的访问凭证 auth_username / auth_password）
+    const data = listExports().map(({ supabase_key, ...row }) => ({ ...row, hasSupabaseKey: !!supabase_key }));
     res.json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

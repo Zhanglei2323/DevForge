@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  安全测试用的隔离实例
+#
+#  用指定镜像启动一个独立的控制服务容器，供 security_test.py 使用：
+#    - 不挂载 docker.sock，不加入项目的 compose 网络 —— 管理不到任何真实容器
+#    - 四个数据目录都是 tmpfs（容器删除即消失），里面没有任何真实数据
+#    - 使用随机生成的测试账号，只写在 deploy/.run/security-lab.env（权限 600）
+#    - 端口只绑定 127.0.0.1
+#
+#  涉及删除和覆盖文件的用例只能在这个实例上跑，不要对正式实例跑。
+#
+#  用法：
+#    bash deploy/tests/security-lab.sh start <镜像>     启动并等待就绪
+#    bash deploy/tests/security-lab.sh status
+#    bash deploy/tests/security-lab.sh stop             保存日志到 deploy/.run/ 后删除容器
+# =============================================================================
+set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+NAME=self-system-security-lab
+PORT=${SECURITY_LAB_PORT:-42690}
+RUN_DIR="$ROOT/deploy/.run"
+ENV_FILE="$RUN_DIR/security-lab.env"
+
+dc() {
+    if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
+}
+exists() { [ -n "$(dc ps -aq --filter "name=^/${NAME}$")" ]; }
+
+case "${1:-}" in
+  start)
+    IMAGE=${2:?用法: security-lab.sh start <镜像>}
+    if exists; then echo "隔离实例已在运行（先执行 stop）" >&2; exit 1; fi
+    dc image inspect "$IMAGE" >/dev/null
+    mkdir -p "$RUN_DIR"
+    umask 077
+    {
+        echo "AUTH_USERNAME=sslab"
+        echo "AUTH_PASSWORD=$(openssl rand -hex 16)"
+    } > "$ENV_FILE"
+    umask 022
+    # shellcheck disable=SC2046
+    dc run -d --name "$NAME" \
+        --label self-system.security-lab=1 \
+        -p "127.0.0.1:${PORT}:3000" \
+        --tmpfs /app/app:rw,size=64m,mode=1777 \
+        --tmpfs /app/.claude:rw,size=16m \
+        --tmpfs /home/claude/.claude:rw,size=16m \
+        --tmpfs /app/data:rw,size=64m,mode=1777 \
+        -e AUTH_USERNAME=sslab \
+        -e "AUTH_PASSWORD=$(awk -F= '$1=="AUTH_PASSWORD"{print $2}' "$ENV_FILE")" \
+        -e APP_CONTAINER_NAME=security-lab-no-such-container \
+        -e APP_PROD_CONTAINER_NAME=security-lab-no-such-container \
+        -e GIT_AUTO_PUSH=false \
+        -e SHELL_DEBUG_HOST= \
+        "$IMAGE" >/dev/null
+    for i in $(seq 1 60); do
+        if curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${PORT}/api/health" 2>/dev/null; then
+            echo "隔离实例已就绪: http://127.0.0.1:${PORT} （镜像: $IMAGE，用时 ${i}s）"
+            exit 0
+        fi
+        sleep 1
+    done
+    echo "隔离实例在 60 秒内未就绪，最近日志：" >&2
+    dc logs --tail=40 "$NAME" >&2
+    exit 1
+    ;;
+  status)
+    if exists; then
+        dc ps -a --filter "name=^/${NAME}$" --format '{{.Names}}  {{.Image}}  {{.Status}}  {{.Ports}}'
+    else
+        echo "隔离实例未运行"
+    fi
+    ;;
+  stop)
+    if exists; then
+        LOG="$RUN_DIR/security-lab-$(date +%Y%m%d-%H%M%S).log"
+        dc logs --tail 400 "$NAME" > "$LOG" 2>&1 || true
+        echo "日志已保存: $LOG"
+        dc rm -f "$NAME" >/dev/null
+        echo "隔离实例已删除"
+    else
+        echo "隔离实例未运行"
+    fi
+    ;;
+  *)
+    sed -n '2,18p' "$0" | sed 's/^#  \{0,1\}//'
+    exit 2
+    ;;
+esac

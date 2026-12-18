@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import { homedir } from 'os';
 import { sqliteDb } from '../modules/sqlite.js';
+import { redactSecrets } from '../helpers/redact.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const router = express.Router();
@@ -80,8 +81,10 @@ migrateFromJsonIfNeeded();
 // 导出供其他模块使用
 export { readSettings };
 
+// 注意：readSettings() 的原始结果含有明文的模型密钥，只能由服务端自己使用。
+// 对外返回（包括这个通用接口）一律先经 redactSecrets() 脱敏；密钥的读写请走下面各自的专用接口。
 router.get('/api/settings', async (req, res) => {
-  res.json({ success: true, data: await readSettings() });
+  res.json({ success: true, data: redactSecrets(await readSettings()) });
 });
 
 router.post('/api/settings', async (req, res) => {
@@ -91,7 +94,7 @@ router.post('/api/settings', async (req, res) => {
     for (const [key, value] of Object.entries(req.body)) {
       await writeSetting(key, value);
     }
-    res.json({ success: true, data: merged });
+    res.json({ success: true, data: redactSecrets(merged) });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -388,7 +391,7 @@ router.get('/api/settings/flow-config', async (req, res) => {
   try {
     const settings = await readSettings();
     const config = settings.flowConfig || { enabled: false, plannerModel: 'openai/gpt-5.4' };
-    res.json({ success: true, data: config });
+    res.json({ success: true, data: redactSecrets(config) });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }

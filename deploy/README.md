@@ -72,8 +72,10 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 | 回环 | `nginx/self-system.conf`（由 `nginx/render.sh` 渲染） | `127.0.0.1:8080/8081/8082` | 测试与日常使用，外部访问经 SSH 端口转发；Docker 直连端口同时保留 |
 | 公网 | `nginx/public-sites.conf.example` | `80/443`，按域名分流 | 对外开放；原生 Nginx 或宝塔面板，步骤见文件末尾 |
 
-两种模式都在代理层拦截了未鉴权的 Shell 调试接口（`/shell-debug-ws`、`/api/shell/debug/*`），
+两种模式都在代理层拦截了未登录的 Shell 调试接口（`/shell-debug-ws`、`/api/shell/debug/register`、`heartbeat`、`machines`），
 并隐藏 Nginx 版本号与后端的 `X-Powered-By` 响应头。
+代理规则没有覆盖 `/api/shell/debug/bridge.js`；自 TASK-04B 起这些接口与调试中继在后端也要求登录（未登录返回 401），
+代理层的拦截只是多一层防护。
 回环模式下还会把 `/api/config` 返回的应用预览地址改写为 Nginx 端口，使 iframe 预览也经过代理；
 公网模式改为直接设置 `.env` 的 `APP_EXTERNAL_URL`。
 
@@ -83,11 +85,12 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 - `backup.sh` / `restore.sh`：数据卷的备份与恢复（迁移、重大操作前留底）。
 - `tests/nginx_checks.py`：Nginx 专项检查（根路径 WebSocket 长连接、HMR、调试接口拦截、缓存头、上传体积、iframe、版本与框架标识、延迟）。
 - `tests/model_test.py`：模型链路对照测试（对话、流式输出、工具调用、会话恢复、创建与修改应用），同一组任务分别走直连与 Nginx。
-- `KNOWN-ISSUES.md`：原始项目里已存在、本版本没有修改源码的问题（现象、复现、缓解、最小修复方向）。
+- `KNOWN-ISSUES.md`：原始项目里已存在的问题，以及 TASK-04B 期间新发现、尚未修改的问题（现象、复现、缓解、最小修复方向）。
 - `bin/dkr`：当前会话早于加入 docker 组时，以 docker 组身份执行 docker。
 - `bin/resource-monitor.sh`、`bin/oom-watch.sh`：资源采样与 OOM 事件记录。
 - `tests/git-secret-scan.py`：提交前扫描 Git 暂存区的敏感信息（先运行 `--selftest`）。
 - `tests/regen-check.sh`：验证未入库的构建产物可以由源码重新生成。
+- `tests/security_test.py`、`tests/security-lab.sh`、`tests/markdown_xss_test.sh`（含 `markdown_xss_test.mjs`、`frontend_bundle_test.mjs`）、`tests/chat_stream_test.py`、`tests/skill_chat_test.py`：安全回归测试，见「安全回归测试」一节。
 
 `selfsystem_test.py` 支持 `--non-disruptive`：不创建数据、不改动文件、不重启容器，适合有人在用系统时验证代理路径。
 运行期产生的日志与 PID 写在 `deploy/.run/`，已被 Git 忽略。
@@ -112,3 +115,40 @@ python3 -I -B deploy/tests/model_test.py --label nginx  --control http://127.0.0
 ```bash
 python3 -I -B deploy/tests/nginx_checks.py --nginx http://127.0.0.1:8080 --direct http://127.0.0.1:42617 --nginx-app http://127.0.0.1:8081 --nginx-prod http://127.0.0.1:8082
 ```
+
+## 安全回归测试（TASK-04B）
+
+| 命令 | 验证内容 |
+|---|---|
+| `python3 -I -B deploy/tests/security_test.py`（用法见下） | 接口层：登录、密钥脱敏、路径边界、调试接口鉴权、文件管理命令注入，以及正常功能不受影响 |
+| `bash deploy/tests/markdown_xss_test.sh` | 模型输出的渲染安全，分两步（都在 control 镜像里执行）：① 应用自己的渲染模块——攻击写法被消毒、正常写法输出不变；② 构建出的前端——在 jsdom 里启动界面，走一遍登录（成功 / 密码错误）、设置弹窗（读取脱敏后的密钥、不改密钥保存、输入新密钥保存）、对话页的渲染（一条带攻击写法的回复和一条流式输出），检查界面发出的请求和渲染出的 DOM。这不是浏览器测试，页面观感仍需人工确认 |
+| `python3 -I -B deploy/tests/chat_stream_test.py --label 直连 --control http://127.0.0.1:42617` | 真实调用一次模型：发送 → 流式输出 → 完成 → 落库；结束后删除临时对话并核对没有留下改动 |
+| `python3 -I -B deploy/tests/skill_chat_test.py --label 直连 --control http://127.0.0.1:42617` | 真实调用一次模型：经接口创建一个临时 Skill，发起带该 Skill 的对话，核对提示词文件和回复里都有 Skill 的内容；结束后删除临时对话和临时 Skill 并核对没有留下改动 |
+
+`security_test.py` 有两种跑法。涉及创建、覆盖、删除文件的用例只允许在隔离实例上执行，
+脚本会核对容器标签并确认它没有挂载 docker.sock，对正式实例自动只跑不改动的用例：
+
+```bash
+# 1. 隔离实例（全部用例）：独立的 control 容器，数据在内存卷里，使用随机测试账号，不挂载 docker.sock
+bash deploy/tests/security-lab.sh start self-system-control:latest
+python3 -I -B deploy/tests/security_test.py --label 隔离实例 --control http://127.0.0.1:42690 \
+    --env-file deploy/.run/security-lab.env --lab-container self-system-security-lab
+bash deploy/tests/security-lab.sh stop
+
+# 2. 正式实例：直连；加 --app-files 会验证文件管理接口（在应用根目录建一个随机名测试目录并清理）
+python3 -I -B deploy/tests/security_test.py --label 直连 --control http://127.0.0.1:42617 \
+    --app-files --control-container digital-avatar-control
+#    经 Nginx：URL 路径段里的 ../ 编码会被 Nginx 规范化，相关用例只在直连时验证，这里显示为 SKIP
+python3 -I -B deploy/tests/security_test.py --label Nginx --control http://127.0.0.1:8080 \
+    --via-proxy --app-files --control-container digital-avatar-control
+```
+
+四个脚本都以退出码表示失败数；`security_test.py --json <文件>`、`chat_stream_test.py --json <文件>`、`skill_chat_test.py --json <文件>` 另存结果。
+`markdown_xss_test.sh` 首次运行会把测试专用的 jsdom 装到 `deploy/.run/test-deps/`（不进入项目依赖和镜像）。
+加上 `SS_MARKDOWN_SAMPLE=<回复文件>` 可以把 `chat_stream_test.py` 保存的一条真实回复再渲染一遍。
+
+## Claude Code CLI 版本
+
+`Dockerfile` 把 CLI 固定为 **2.1.350**（TASK-04B 批准；这是本部署已经用真实模型任务验证通过的版本），重新构建镜像不会改变它。
+升级步骤：改 `Dockerfile` 里的版本号 → `bash deploy/02-build.sh` → `bash deploy/03-up.sh` →
+`docker exec digital-avatar-control claude --version` 确认 → 运行 `deploy/tests/model_test.py` 做模型链路回归。

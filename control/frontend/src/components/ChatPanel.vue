@@ -551,15 +551,8 @@
 
 <script setup>
 import { ref, watch, nextTick, computed } from 'vue'
-import { marked } from 'marked'
 import VoiceInput from './VoiceInput.vue'
-
-marked.setOptions({ breaks: true, gfm: true })
-
-function renderMd(text) {
-  if (!text) return ''
-  return marked.parse(text)
-}
+import { renderMd } from '../utils/markdown'
 
 // 解析 stream-json 原始输出为结构化执行日志
 function parseRawOutput(raw) {

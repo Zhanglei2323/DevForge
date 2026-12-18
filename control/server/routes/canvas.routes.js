@@ -13,6 +13,7 @@ import { requestQueue, abortedConversations } from '../modules/queue.js';
 import { extractNaturalText, extractResponse, extractFileInfo, extractAndSaveSkill, extractPageInfo, extractAuthInfo, parseRoutePaths } from '../helpers/output-parser.js';
 import { extractStructuredOutput, isLlmConfigured } from '../modules/llm.js';
 import { collectAllFiles, scanNewFiles, mergeFileAttachments, rescueMisplacedFiles, verifyAppAfterChange, extractSkillsFromTemp } from '../helpers/file-utils.js';
+import { isSafeId, resolveInside } from '../helpers/safe-path.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const router = express.Router();
 
@@ -321,6 +322,9 @@ router.post('/api/projects/:id/upload', (req, res) => {
     }
 
     const projectId = req.params.id;
+    if (!isSafeId(projectId)) {
+      return res.status(400).json({ success: false, error: '非法的项目 ID' });
+    }
     if (!req.files || !req.files.length) {
       return res.status(400).json({ success: false, error: '未选择文件' });
     }
@@ -358,16 +362,17 @@ router.post('/api/projects/:id/upload', (req, res) => {
 router.get('/api/canvas/files/:projectId/:filename', (req, res) => {
   const { projectId, filename } = req.params;
 
-  if (!filename || filename.includes('..')) {
+  // 项目 ID 与文件名都来自请求：ID 必须是合法的记录 ID，文件名不得包含 ".."
+  if (!isSafeId(projectId) || !filename || filename.includes('..')) {
     return res.status(400).json({ success: false, error: '非法文件名' });
   }
 
   const projectRoot = pathResolve(__dirname, '../../..');
-  const filePath = pathResolve(projectRoot, 'data', 'canvas', projectId, filename);
   const expectedDir = pathResolve(projectRoot, 'data', 'canvas', projectId);
 
-  // 路径遍历保护
-  if (!filePath.startsWith(expectedDir) || !existsSync(filePath)) {
+  // 路径遍历保护：文件必须位于该项目的目录内
+  const filePath = resolveInside(expectedDir, filename);
+  if (!filePath || !existsSync(filePath)) {
     return res.status(404).json({ success: false, error: '文件不存在' });
   }
 

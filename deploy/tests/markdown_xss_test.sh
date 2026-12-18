@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  前端渲染安全测试（TASK-04B 的 S1）：在 control 镜像里执行两个脚本。
+#
+#  1. markdown_xss_test.mjs     加载应用自己的渲染模块，用攻击语料和正常语料验证消毒效果
+#  2. frontend_bundle_test.mjs  在 jsdom 里启动"构建出的前端"，给界面喂一条带攻击写法的回复和一条流式输出，
+#                               直接检查渲染出来的 DOM（这不是浏览器测试，页面观感仍需人工确认）
+#
+#  测试专用的 jsdom 装在 deploy/.run/test-deps/ 下（首次运行时安装），
+#  不进入项目依赖，也不进入镜像；测试运行时不联网。
+#
+#  用法：
+#    bash deploy/tests/markdown_xss_test.sh                       # 测试当前镜像 self-system-control:latest
+#    bash deploy/tests/markdown_xss_test.sh <镜像>                # 测试指定镜像
+#    bash deploy/tests/markdown_xss_test.sh <镜像> --baseline     # 只记录修复前实现在同样输入下的表现
+#    SS_MARKDOWN_SAMPLE=<回复文件> bash deploy/tests/markdown_xss_test.sh   # 追加：把一条真实模型回复再渲染一遍
+#  退出码 = 第一个失败的脚本的失败数。
+# =============================================================================
+set -euo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+IMAGE=${1:-self-system-control:latest}
+BASELINE=${2:-}
+JSDOM_VERSION=26.1.0
+DEPS="$ROOT/deploy/.run/test-deps"
+
+dc() {
+    if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
+}
+
+dc image inspect "$IMAGE" >/dev/null
+if [ ! -d "$DEPS/node_modules/jsdom" ]; then
+    mkdir -p "$DEPS"
+    echo "安装测试专用依赖 jsdom@$JSDOM_VERSION 到 deploy/.run/test-deps/ ..."
+    dc run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp/home -e CI= \
+        -v "$DEPS":/work -w /work --entrypoint npm "$IMAGE" \
+        install --no-audit --no-fund --ignore-scripts --no-package-lock "jsdom@$JSDOM_VERSION" > "$DEPS/install.log" 2>&1 || {
+            tail -20 "$DEPS/install.log" >&2; exit 1; }
+fi
+
+SAMPLE=()
+if [ -n "${SS_MARKDOWN_SAMPLE:-}" ]; then
+    [ -f "$SS_MARKDOWN_SAMPLE" ] || { echo "找不到回复文件：$SS_MARKDOWN_SAMPLE" >&2; exit 2; }
+    # 挂在 /sample/ 下：/tests 本身是只读挂载，没法再在里面创建挂载点
+    SAMPLE=(-v "$SS_MARKDOWN_SAMPLE":/sample/reply.md:ro -e SS_MARKDOWN_SAMPLE=/sample/reply.md)
+fi
+
+run_node() {
+    dc run --rm --network none \
+        -v "$ROOT/deploy/tests":/tests:ro \
+        -v "$DEPS/node_modules":/test-deps/node_modules:ro \
+        "${SAMPLE[@]}" \
+        --entrypoint node "$IMAGE" --no-warnings --experimental-vm-modules "$@" ${BASELINE:+"$BASELINE"}
+}
+
+echo "### 1/2 渲染模块（markdown_xss_test.mjs）"
+run_node /tests/markdown_xss_test.mjs
+echo
+echo "### 2/2 构建产物（frontend_bundle_test.mjs）"
+run_node /tests/frontend_bundle_test.mjs

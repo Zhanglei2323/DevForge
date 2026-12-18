@@ -6,11 +6,24 @@ import { readdir, readFile, writeFile, mkdir, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { resolveDirectChild } from '../helpers/safe-path.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function getStylesDir() {
   return resolve(__dirname, '../../../data/ui-styles');
+}
+
+/**
+ * 按名称定位风格目录：名称来自请求，必须是风格目录的直接子目录，
+ * 否则可以借 "../" 读取、覆盖或递归删除目录之外的内容。越界时返回 null。
+ */
+function styleDirOf(name) {
+  return resolveDirectChild(getStylesDir(), name);
+}
+
+function invalidNameError() {
+  return Object.assign(new Error('非法的风格名称'), { status: 400 });
 }
 
 async function ensureStylesDir() {
@@ -55,8 +68,8 @@ export async function getStyles() {
  * 获取单个风格（含完整 HTML）
  */
 export async function getStyle(name) {
-  const dir = getStylesDir();
-  const folder = resolve(dir, name);
+  const folder = styleDirOf(name);
+  if (!folder) return null;
   const metaFile = resolve(folder, 'meta.json');
   const htmlFile = resolve(folder, 'style.html');
 
@@ -106,8 +119,8 @@ export async function createStyle(name, description, html, thumbnailBuffer = nul
  * 更新风格
  */
 export async function updateStyle(name, description, html) {
-  const dir = getStylesDir();
-  const folder = resolve(dir, name);
+  const folder = styleDirOf(name);
+  if (!folder) throw invalidNameError();
   const metaFile = resolve(folder, 'meta.json');
 
   if (!existsSync(metaFile)) throw new Error('风格不存在');
@@ -128,8 +141,8 @@ export async function updateStyle(name, description, html) {
  * 删除风格
  */
 export async function deleteStyle(name) {
-  const dir = getStylesDir();
-  const folder = resolve(dir, name);
+  const folder = styleDirOf(name);
+  if (!folder) throw invalidNameError();
   if (existsSync(folder)) {
     await rm(folder, { recursive: true });
   }

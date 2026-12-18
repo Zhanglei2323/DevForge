@@ -48,8 +48,11 @@ ENV LC_ALL=en_US.UTF-8
 # 安装 pnpm、serve（静态文件服务）、Claude Code CLI
 # pnpm 固定到 10.x：项目通过 package.json 的 pnpm.onlyBuiltDependencies 批准原生模块构建，
 # pnpm 11+ 不再读取该字段并把被忽略的构建脚本视为错误（ERR_PNPM_IGNORED_BUILDS），会导致安装失败
+# Claude Code CLI 固定为已在本部署实际验证通过的版本：CLI 版本变化会改变模型的工具行为。
+# 升级方法：改下面的版本号 → bash deploy/02-build.sh 重新构建 → bash deploy/03-up.sh 重建 control 容器
+# → docker exec digital-avatar-control claude --version 确认 → 运行 deploy/tests/model_test.py 做模型链路回归
 RUN --mount=type=cache,target=/root/.npm \
-    npm install -g pnpm@10 serve @anthropic-ai/claude-code
+    npm install -g pnpm@10 serve @anthropic-ai/claude-code@2.1.350
 
 # 创建非 root 用户（--dangerously-skip-permissions 不允许 root）
 RUN useradd -m -d /home/claude -s /bin/bash claude

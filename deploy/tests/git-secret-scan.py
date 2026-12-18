@@ -126,6 +126,9 @@ REVIEWED = {
     'bdf7adfb1e4a376a': '正则误匹配的代码表达式（拼接 Vite HMR token 查询串） — 测试工具内置，非密钥',
     'c34228765b3e2b01': '正则误匹配的代码表达式（拼接 Vite HMR token 查询串，model_test.py） — 测试工具内置，非密钥 — 已复核',
     'e2a93864378c6430': '正则误匹配的代码表达式（拼接 Vite HMR token 查询串，nginx_checks.py） — 测试工具内置，非密钥 — 已复核',
+    '26e60304447c5363': '前端构建产物检查里假后端返回的掩码值（frontend_bundle_test.mjs） — 测试工具内置，非密钥 — 已复核',
+    '067474fd3260dc5a': '前端构建产物检查里假登录接口返回的固定字符串（frontend_bundle_test.mjs） — 测试工具内置，非密钥 — 已复核',
+    '30e85ca49d9e248d': '正则误匹配的代码表达式（识别密钥字段名的正则字面量，security_test.py） — 测试工具内置，非密钥 — 已复核',
 }
 
 

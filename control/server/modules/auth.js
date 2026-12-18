@@ -50,18 +50,29 @@ export function parseCookie(headers) {
   return match ? match[1] : null;
 }
 
+/**
+ * 请求是否带有有效的登录态（Cookie 或 Authorization: Bearer）。
+ * HTTP 请求与 WebSocket 升级请求共用这一处判断。
+ */
+export function hasValidSession(headers) {
+  const token = parseCookie(headers)
+    || (headers.authorization?.startsWith('Bearer ') ? headers.authorization.slice(7) : null);
+  return validateSession(token);
+}
+
 export function authMiddleware(req, res, next) {
   if (!isAuthEnabled()) return next();
 
   // Exempt paths
-  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config' || req.path.startsWith('/api/shell/debug/')) {
+  // 注意：/api/shell/debug/*（调试机的注册、心跳、列表与中继脚本）不在此列，必须登录后才能访问 ——
+  // 否则未登录的任何人都能把任意地址登记为"调试机"，再让控制容器主动去连接它。
+  // /api/shell/config 只返回访问地址，桌面端与移动端壳的登录页在登录前就要读取它，保持公开。
+  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config') {
     return next();
   }
 
   // 支持 cookie 或 Authorization header
-  const token = parseCookie(req.headers)
-    || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
-  if (validateSession(token)) return next();
+  if (hasValidSession(req.headers)) return next();
 
   if (req.path.startsWith('/api/')) {
     return res.status(401).json({ success: false, error: '未登录' });

@@ -2,12 +2,25 @@ import { readdir, readFile, writeFile, mkdir, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { resolveDirectChild } from '../helpers/safe-path.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Skills 存储路径：/app/.claude/skills/
 function getSkillsDir() {
   return resolve(__dirname, '../../../.claude/skills');
+}
+
+/**
+ * 按名称定位 skill 目录：名称来自请求，必须是 skills 目录的直接子目录，
+ * 否则可以借 "../" 读取、覆盖或递归删除目录之外的内容。越界时返回 null。
+ */
+function skillDirOf(name) {
+  return resolveDirectChild(getSkillsDir(), name);
+}
+
+function invalidNameError() {
+  return Object.assign(new Error('非法的 Skill 名称'), { status: 400 });
 }
 
 /**
@@ -71,8 +84,9 @@ export async function getSkills() {
  * 获取单个 skill 详情
  */
 export async function getSkill(name) {
-  const dir = getSkillsDir();
-  const skillFile = resolve(dir, name, 'SKILL.md');
+  const skillDir = skillDirOf(name);
+  if (!skillDir) return null;
+  const skillFile = resolve(skillDir, 'SKILL.md');
 
   if (!existsSync(skillFile)) return null;
 
@@ -115,8 +129,8 @@ ${content}
  * 更新 skill
  */
 export async function updateSkill(name, description, content) {
-  const dir = getSkillsDir();
-  const skillDir = resolve(dir, name);
+  const skillDir = skillDirOf(name);
+  if (!skillDir) throw invalidNameError();
   const skillFile = resolve(skillDir, 'SKILL.md');
 
   if (!existsSync(skillFile)) throw new Error(`Skill "${name}" 不存在`);
@@ -137,8 +151,8 @@ ${content}
  * 删除 skill
  */
 export async function deleteSkill(name) {
-  const dir = getSkillsDir();
-  const skillDir = resolve(dir, name);
+  const skillDir = skillDirOf(name);
+  if (!skillDir) throw invalidNameError();
 
   if (!existsSync(skillDir)) throw new Error(`Skill "${name}" 不存在`);
 

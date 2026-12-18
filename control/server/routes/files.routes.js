@@ -1,7 +1,7 @@
 import express from 'express';
 import { resolve as pathResolve, dirname } from 'path';
 import { existsSync } from 'fs';
-import { exec, spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import multer from 'multer';
 import { fileURLToPath } from 'url';
 
@@ -11,9 +11,14 @@ const router = express.Router();
 const APP_CONTAINER = process.env.APP_CONTAINER_NAME || 'digital-avatar-app-dev';
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
-function dockerExecCmd(command, maxBuffer = 2 * 1024 * 1024) {
+/**
+ * 在应用容器里执行一段 shell 脚本。args 是 docker exec 的参数数组（不含开头的 "docker"）。
+ * 参数按数组直接传给 docker，不经过控制容器的外层 shell：
+ * 路径里的 $() 、反引号等只会作为脚本中单引号内的普通字符，不会被当成命令执行。
+ */
+function dockerExecCmd(args, maxBuffer = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
-    exec(command, { timeout: 15000, maxBuffer }, (error, stdout, stderr) => {
+    execFile('docker', args, { timeout: 15000, maxBuffer }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr || error.message));
       else resolve(stdout);
     });
@@ -35,8 +40,7 @@ router.get('/api/app/files', async (req, res) => {
     if (!dirPath) return res.status(400).json({ success: false, error: '非法路径' });
 
     // 用 ls -la（兼容 BusyBox/Alpine）
-    const cmd = `docker exec ${APP_CONTAINER} sh -c "ls -la '${dirPath}' 2>&1"`;
-    const output = await dockerExecCmd(cmd);
+    const output = await dockerExecCmd(['exec', APP_CONTAINER, 'sh', '-c', `ls -la '${dirPath}' 2>&1`]);
     const lines = output.split('\n').filter(l => l.trim() && !l.startsWith('total'));
     const items = [];
     for (const line of lines) {
@@ -71,14 +75,12 @@ router.get('/api/app/files/content', async (req, res) => {
     if (!filePath) return res.status(400).json({ success: false, error: '非法路径' });
 
     // 先检查文件大小（wc -c 兼容 BusyBox）
-    const sizeCmd = `docker exec ${APP_CONTAINER} sh -c "wc -c < '${filePath}' 2>/dev/null || echo -1"`;
-    const sizeStr = (await dockerExecCmd(sizeCmd)).trim();
+    const sizeStr = (await dockerExecCmd(['exec', APP_CONTAINER, 'sh', '-c', `wc -c < '${filePath}' 2>/dev/null || echo -1`])).trim();
     const fileSize = parseInt(sizeStr);
     if (isNaN(fileSize)) return res.status(404).json({ success: false, error: '文件不存在' });
     if (fileSize > 512 * 1024) return res.status(400).json({ success: false, error: '文件过大（>512KB），不支持预览' });
 
-    const cmd = `docker exec ${APP_CONTAINER} sh -c "cat '${filePath}'"`;
-    const content = await dockerExecCmd(cmd);
+    const content = await dockerExecCmd(['exec', APP_CONTAINER, 'sh', '-c', `cat '${filePath}'`]);
     res.json({ success: true, data: { content, size: fileSize, path: filePath } });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -126,8 +128,7 @@ router.post('/api/app/files/upload', upload.single('file'), async (req, res) => 
 
     // 通过 stdin 传输文件内容到容器
     const base64 = req.file.buffer.toString('base64');
-    const cmd = `docker exec -i ${APP_CONTAINER} sh -c "echo '${base64}' | base64 -d > '${targetPath}'"`;
-    await dockerExecCmd(cmd);
+    await dockerExecCmd(['exec', '-i', APP_CONTAINER, 'sh', '-c', `echo '${base64}' | base64 -d > '${targetPath}'`]);
     res.json({ success: true, path: targetPath });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -150,8 +151,7 @@ router.get('/api/app/files/download', async (req, res) => {
     }
 
     // 回退：通过 Docker exec 读取
-    const cmd = `docker exec ${APP_CONTAINER} sh -c "cat '${filePath}' | base64"`;
-    const base64Data = (await dockerExecCmd(cmd, 50 * 1024 * 1024)).replace(/\s/g, '');
+    const base64Data = (await dockerExecCmd(['exec', APP_CONTAINER, 'sh', '-c', `cat '${filePath}' | base64`], 50 * 1024 * 1024)).replace(/\s/g, '');
     const buffer = Buffer.from(base64Data, 'base64');
 
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
@@ -170,8 +170,7 @@ router.delete('/api/app/files', async (req, res) => {
     if (!targetPath) return res.status(400).json({ success: false, error: '非法路径' });
     if (targetPath === '/' || targetPath === '/app') return res.status(400).json({ success: false, error: '不能删除根目录' });
 
-    const cmd = `docker exec ${APP_CONTAINER} sh -c "rm -rf '${targetPath}'"`;
-    await dockerExecCmd(cmd);
+    await dockerExecCmd(['exec', APP_CONTAINER, 'sh', '-c', `rm -rf '${targetPath}'`]);
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

@@ -5,9 +5,12 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { getSupabase } from '../modules/supabase.js';
 import { getAllPages, getActivePages, registerHeartbeat } from '../modules/heartbeat.js';
+import { isSafeId, resolveInside } from '../helpers/safe-path.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ICONS_DIR = path.resolve(__dirname, '../../../app/frontend/public/pwa-icons');
+// 图标允许的扩展名（位图图片）。扩展名取自上传的文件名，不限定的话可以把任意内容的文件写进图标目录
+const PWA_ICON_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico'];
 
 // 确保 pwa-icons 目录存在
 fs.mkdirSync(PWA_ICONS_DIR, { recursive: true });
@@ -90,15 +93,32 @@ router.post('/api/pages/:id/pwa-icon', upload.single('icon'), async (req, res) =
   try {
     if (!req.file) return res.status(400).json({ success: false, error: '未上传文件' });
 
+    // 页面 ID 会被拼进图标文件路径，必须是已存在的页面的 ID
     const pageId = req.params.id;
-    const ext = path.extname(req.file.originalname) || '.png';
+    if (!isSafeId(pageId)) return res.status(400).json({ success: false, error: '非法的页面 ID' });
+
+    // 没有扩展名时按 png 处理（与原行为一致）；扩展名限定为位图图片
+    const ext = path.extname(req.file.originalname).toLowerCase() || '.png';
+    if (!PWA_ICON_EXTS.includes(ext)) {
+      return res.status(400).json({ success: false, error: '图标只支持 png / jpg / jpeg / webp / gif / ico 格式' });
+    }
+
+    const supabase = getSupabase();
+    const { data: page } = await supabase
+      .from('interactive_pages')
+      .select('id')
+      .eq('id', pageId)
+      .single();
+    if (!page) return res.status(404).json({ success: false, error: '页面不存在' });
+
     const filename = `${pageId}${ext}`;
-    const filepath = path.join(PWA_ICONS_DIR, filename);
+    // 图标只能写进图标目录
+    const filepath = resolveInside(PWA_ICONS_DIR, filename);
+    if (!filepath) return res.status(400).json({ success: false, error: '非法的文件路径' });
 
     fs.writeFileSync(filepath, req.file.buffer);
 
     const iconPath = `/pwa-icons/${filename}`;
-    const supabase = getSupabase();
     const { error } = await supabase
       .from('interactive_pages')
       .update({ pwa_icon: iconPath, updated_at: new Date().toISOString() })

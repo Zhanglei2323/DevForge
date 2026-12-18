@@ -55,7 +55,8 @@ router.put('/api/ui-styles/:name', async (req, res) => {
     const data = await updateStyle(req.params.name, description, html);
     res.json({ success: true, data });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    // 名称越界时 error.status 为 400，其余情况沿用 500
+    res.status(error.status || 500).json({ success: false, error: error.message });
   }
 });
 
@@ -65,7 +66,8 @@ router.delete('/api/ui-styles/:name', async (req, res) => {
     await deleteStyle(req.params.name);
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    // 名称越界时 error.status 为 400，其余情况沿用 500
+    res.status(error.status || 500).json({ success: false, error: error.message });
   }
 });
 

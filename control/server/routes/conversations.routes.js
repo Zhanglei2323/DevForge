@@ -15,6 +15,7 @@ import { extractNaturalText, extractResponse, extractFileInfo, extractAndSaveSki
 import { extractStructuredOutput, isLlmConfigured } from '../modules/llm.js';
 import { runFlow, abortFlow } from '../modules/flow/orchestrator.js';
 import { collectAllFiles, scanNewFiles, mergeFileAttachments, rescueMisplacedFiles, verifyAppAfterChange, extractSkillsFromTemp } from '../helpers/file-utils.js';
+import { isSafeId, resolveInside } from '../helpers/safe-path.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const router = express.Router();
@@ -69,6 +70,10 @@ router.patch('/api/conversations/:id', async (req, res) => {
 });
 
 router.delete('/api/conversations/:id', async (req, res) => {
+  // 删除对话时会按 ID 拼出临时目录并递归删除，ID 必须是合法的记录 ID
+  if (!isSafeId(req.params.id)) {
+    return res.status(400).json({ success: false, error: '非法的对话 ID' });
+  }
   try {
     const supabase = getSupabase();
     const { error } = await supabase
@@ -547,6 +552,10 @@ router.post('/api/conversations/:id/upload', (req, res) => {
     }
 
     const conversationId = req.params.id;
+    // 对话 ID 会被拼进附件保存目录的路径，必须是合法的记录 ID
+    if (!isSafeId(conversationId)) {
+      return res.status(400).json({ success: false, error: '非法的对话 ID' });
+    }
     if (!req.files || !req.files.length) {
       return res.status(400).json({ success: false, error: '未选择文件' });
     }
@@ -588,6 +597,9 @@ router.post('/api/conversations/:id/upload', (req, res) => {
 
 // 读取对话的 TODO 进度文件
 router.get('/api/conversations/:id/todo', (req, res) => {
+  if (!isSafeId(req.params.id)) {
+    return res.status(400).json({ success: false, error: '非法的对话 ID' });
+  }
   const projectRoot = pathResolve(__dirname, '../../..');
   const todoPath = pathResolve(projectRoot, 'app', 'temp', req.params.id, '.TODO.md');
   if (!existsSync(todoPath)) return res.json({ success: true, content: null });
@@ -604,15 +616,17 @@ router.get('/api/conversations/:id/files/download', (req, res) => {
   const conversationId = req.params.id;
   const fileName = req.query.name;
 
-  if (!fileName || fileName.includes('..')) {
+  // 对话 ID 与文件名都来自请求：ID 必须是合法的记录 ID，文件名不得包含 ".."
+  if (!isSafeId(conversationId) || !fileName || fileName.includes('..')) {
     return res.status(400).json({ success: false, error: '非法文件名' });
   }
 
   const projectRoot = pathResolve(__dirname, '../../..');
-  const filePath = pathResolve(projectRoot, 'app', 'temp', conversationId, fileName);
   const expectedDir = pathResolve(projectRoot, 'app', 'temp', conversationId);
 
-  if (!filePath.startsWith(expectedDir) || !existsSync(filePath)) {
+  // 路径遍历保护：文件必须位于该对话的临时目录内
+  const filePath = resolveInside(expectedDir, fileName);
+  if (!filePath || !existsSync(filePath)) {
     return res.status(404).json({ success: false, error: '文件不存在' });
   }
 
@@ -625,15 +639,16 @@ router.get('/api/conversations/:id/files/preview', (req, res) => {
   const conversationId = req.params.id;
   const fileName = req.query.name;
 
-  if (!fileName || fileName.includes('..')) {
+  if (!isSafeId(conversationId) || !fileName || fileName.includes('..')) {
     return res.status(400).json({ success: false, error: '非法文件名' });
   }
 
   const projectRoot = pathResolve(__dirname, '../../..');
-  const filePath = pathResolve(projectRoot, 'app', 'temp', conversationId, fileName);
   const expectedDir = pathResolve(projectRoot, 'app', 'temp', conversationId);
 
-  if (!filePath.startsWith(expectedDir) || !existsSync(filePath)) {
+  // 路径遍历保护：文件必须位于该对话的临时目录内
+  const filePath = resolveInside(expectedDir, fileName);
+  if (!filePath || !existsSync(filePath)) {
     return res.status(404).json({ success: false, error: '文件不存在' });
   }
 
