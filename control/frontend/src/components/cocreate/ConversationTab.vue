@@ -76,6 +76,7 @@
 
 <script setup>
 import { ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { createReconnectingSocket } from '../../utils/reconnecting-socket'
 
 const props = defineProps({
   conversationId: String,
@@ -123,9 +124,8 @@ function scrollToBottom() {
 function connectWs() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const url = import.meta.env.DEV ? 'ws://localhost:3000' : `${protocol}//${location.host}`
-  ws = new WebSocket(url)
-
-  ws.onmessage = async (e) => {
+  // 断开后自动重连（规则见 utils/reconnecting-socket.js）；组件卸载后不再重连
+  if (!ws) ws = createReconnectingSocket(url, async (e) => {
     const data = JSON.parse(e.data)
     if (!data.conversationId || data.conversationId !== props.conversationId) return
 
@@ -153,11 +153,9 @@ function connectWs() {
       isProcessing.value = false
       streamingOutput.value = ''
     }
-  }
+  })
 
-  ws.onclose = () => {
-    setTimeout(connectWs, 3000)
-  }
+  ws.open()
 }
 
 watch(() => props.conversationId, () => {

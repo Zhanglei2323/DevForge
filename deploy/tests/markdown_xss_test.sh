@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  前端渲染安全测试（TASK-04B 的 S1）：在 control 镜像里执行两个脚本。
+#  前端渲染安全与行为测试：在 control 镜像里执行三个脚本。
 #
-#  1. markdown_xss_test.mjs     加载应用自己的渲染模块，用攻击语料和正常语料验证消毒效果
-#  2. frontend_bundle_test.mjs  在 jsdom 里启动"构建出的前端"，给界面喂一条带攻击写法的回复和一条流式输出，
-#                               直接检查渲染出来的 DOM（这不是浏览器测试，页面观感仍需人工确认）
+#  1. markdown_xss_test.mjs       加载应用自己的渲染模块，用攻击语料和正常语料验证消毒效果（TASK-04B 的 S1）
+#  2. frontend_bundle_test.mjs    在 jsdom 里启动"构建出的前端"，给界面喂一条带攻击写法的回复和一条流式输出，
+#                                 直接检查渲染出来的 DOM（TASK-04B 的 S1）
+#  3. frontend_behavior_test.mjs  同样在 jsdom 里启动构建出的前端，检查长会话渲染开销、回看历史时的滚动位置、
+#                                 断线重连、执行日志按需加载、图标上传失败提示（TASK-04C 的 F6 / F7 / F18 / PWA）
+#  这三个脚本都不是浏览器测试：能证明的是界面操作走通了、发出了什么请求、渲染出什么 DOM，页面观感仍需人工确认。
 #
 #  测试专用的 jsdom 装在 deploy/.run/test-deps/ 下（首次运行时安装），
 #  不进入项目依赖，也不进入镜像；测试运行时不联网。
@@ -12,9 +15,10 @@
 #  用法：
 #    bash deploy/tests/markdown_xss_test.sh                       # 测试当前镜像 self-system-control:latest
 #    bash deploy/tests/markdown_xss_test.sh <镜像>                # 测试指定镜像
-#    bash deploy/tests/markdown_xss_test.sh <镜像> --baseline     # 只记录修复前实现在同样输入下的表现
+#    bash deploy/tests/markdown_xss_test.sh <镜像> --baseline     # 第 1、2 个脚本只记录 TASK-04B 之前实现在同样输入下的表现
+#                                                                      （第 3 个脚本不认这个参数，对任何镜像都用同一标准判定）
 #    SS_MARKDOWN_SAMPLE=<回复文件> bash deploy/tests/markdown_xss_test.sh   # 追加：把一条真实模型回复再渲染一遍
-#  退出码 = 第一个失败的脚本的失败数。
+#  三个脚本都会执行；退出码 = 失败数不为 0 的第一个脚本的失败数。
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -52,8 +56,20 @@ run_node() {
         --entrypoint node "$IMAGE" --no-warnings --experimental-vm-modules "$@" ${BASELINE:+"$BASELINE"}
 }
 
-echo "### 1/2 渲染模块（markdown_xss_test.mjs）"
-run_node /tests/markdown_xss_test.mjs
+FAILS=0
+run_step() {     # 三个脚本都执行；记下第一个失败脚本的失败数
+    local status=0
+    "$@" || status=$?
+    if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
+}
+echo "### 1/3 渲染模块（markdown_xss_test.mjs）"
+run_step run_node /tests/markdown_xss_test.mjs
 echo
-echo "### 2/2 构建产物（frontend_bundle_test.mjs）"
-run_node /tests/frontend_bundle_test.mjs
+echo "### 2/3 构建产物（frontend_bundle_test.mjs）"
+run_step run_node /tests/frontend_bundle_test.mjs
+echo
+echo "### 3/3 前端行为（frontend_behavior_test.mjs）"
+run_step run_node /tests/frontend_behavior_test.mjs
+echo
+[ "$FAILS" = 0 ] && echo "三个脚本全部通过" || echo "有脚本失败（第一个失败脚本的失败数=$FAILS）"
+exit "$FAILS"

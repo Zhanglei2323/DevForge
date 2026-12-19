@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { getSupabase } from '../modules/supabase.js';
 import { broadcast } from '../modules/websocket.js';
 import { sqliteDb } from '../modules/sqlite.js';
+import { withoutPageSecret } from '../helpers/redact.js';
 
 const router = express.Router();
 
@@ -110,7 +111,7 @@ router.post('/api/cocreate/sessions', async (req, res) => {
       .eq('id', sessionId)
       .single();
 
-    res.json({ success: true, data: { ...session, page, conversation } });
+    res.json({ success: true, data: { ...session, page: withoutPageSecret(page), conversation } });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -141,7 +142,7 @@ router.get('/api/cocreate/sessions/:id', async (req, res) => {
       success: true,
       data: {
         ...session,
-        page,
+        page: withoutPageSecret(page),      // 页面的访问口令不通过接口返回明文
         conversation,
         transcript_count: transcripts?.length || 0,
         requirement_count: requirements?.length || 0,

@@ -211,43 +211,79 @@ export async function extractSkillsFromTemp(tempDir) {
   return skills.length > 0 ? skills : null;
 }
 
+/** 等待 ms 毫秒，每 step 毫秒看一眼 shouldStop()；它变成 true 时提前结束。返回 true 表示提前结束 */
+function waitUnlessStopped(ms, step, shouldStop) {
+  const tick = remaining => new Promise(resolve => setTimeout(() => {
+    const left = remaining - step;
+    if (left <= 0 || shouldStop?.()) return resolve(left > 0);
+    resolve(tick(left));
+  }, Math.min(step, remaining)));
+  return tick(ms);
+}
+
 /**
  * 重启应用容器并验证是否能正常启动，失败则调用 Claude Code 修复（最多重试 3 次）
+ * 返回 { ok, reason }：ok 为 false 时 reason 是给用户看的原因。调用方必须据此决定任务显示成"完成"还是"验证失败"。
+ * checkAppServices 可选：传入时除了容器状态，还会确认前端开发服务器和后端真的在响应。
+ * shouldStop 可选：返回 true 表示用户在收尾期间点了中断。这时不打断已经开始的重启或自动修复，
+ * 但在可以停下的位置（还没开始重启、等待应用启动期间、还没开始自动修复）结束验证，返回 { ok: false, cancelled: true, reason }。
  */
-export async function verifyAppAfterChange(conversationId, requestId, { broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp }) {
+export async function verifyAppAfterChange(conversationId, requestId, { broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp, checkAppServices, shouldStop }) {
   const MAX_RETRIES = 3;
+  const cancelledResult = () => ({ ok: false, cancelled: true, reason: '应用验证已取消' });
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    // 可以停下的位置：还没有开始重启
+    if (shouldStop?.()) return cancelledResult();
+
     console.log(`[Verify] 第 ${attempt} 次验证应用启动...`);
     broadcast({ type: 'processing', conversationId, requestId, message: `正在验证应用 (${attempt}/${MAX_RETRIES})...` });
 
     try {
-      await restartAppProject();
+      await restartAppProject();          // 重启一旦开始就做完，中途停下会留下状态不明的应用
     } catch (e) {
       console.error('[Verify] 重启失败:', e.message);
     }
 
-    // 等待应用启动
-    await new Promise(r => setTimeout(r, 8000));
+    // 等待应用启动。等待本身可以随时停下：重启已经做完，剩下的只是等
+    if (await waitUnlessStopped(8000, 500, shouldStop)) return cancelledResult();
 
-    // 检查应用状态
+    // 检查应用状态：先看容器是否在运行，再看服务是否真的在响应
     const status = await getAppStatus();
-    if (status.frontend.running && status.server.running) {
+    let reason = null;
+    if (!(status.frontend.running && status.server.running)) {
+      reason = '应用容器没有在运行';
+    } else if (checkAppServices) {
+      const services = await checkAppServices();
+      if (services) {
+        const down = [services.backend ? '' : '后端', services.frontend ? '' : '前端'].filter(Boolean);
+        if (down.length) reason = `${down.join('和')}服务没有响应`;
+      }
+    }
+    if (!reason) {
       console.log('[Verify] 应用正常运行');
-      return true;
+      return { ok: true };
     }
 
     // 获取错误日志
     const errorLog = await getAppLogs(100);
-    console.log(`[Verify] 应用启动失败，错误日志:\n${errorLog.slice(0, 500)}`);
+    console.log(`[Verify] 应用启动失败（${reason}），错误日志:\n${errorLog.slice(0, 500)}`);
 
     if (attempt >= MAX_RETRIES) {
       console.error('[Verify] 达到最大重试次数，放弃修复');
-      broadcast({ type: 'processing', conversationId, requestId, message: '应用修复失败，请手动检查' });
-      return false;
+      broadcast({ type: 'processing', conversationId, requestId, message: '应用验证失败，请手动检查' });
+      // 错误日志只保留最像原因的几行，压成一行放进回复
+      const lines = errorLog.split('\n').map(l => l.trim()).filter(Boolean);
+      const telling = lines.filter(l => /error|cannot|failed|exception|EADDR|ENOENT|SyntaxError|TypeError/i.test(l)).slice(-2);
+      const excerpt = (telling.length ? telling : lines.slice(-2)).join(' ').replace(/\s+/g, ' ').slice(0, 300);
+      return {
+        ok: false,
+        reason: `应用验证失败：重启应用并自动修复 ${MAX_RETRIES} 次后，${reason}。请手动检查应用。${excerpt ? `最近的错误日志：${excerpt}` : ''}`,
+      };
     }
 
-    // 调用 Claude Code 修复
+    // 调用 Claude Code 修复之前也是可以停下的位置（修复是一次新的模型调用）
+    if (shouldStop?.()) return cancelledResult();
     broadcast({ type: 'processing', conversationId, requestId, message: `应用启动失败，正在自动修复 (${attempt}/${MAX_RETRIES})...` });
     try {
       await verifyAndFixApp(errorLog, conversationId);
@@ -267,5 +303,5 @@ export async function verifyAppAfterChange(conversationId, requestId, { broadcas
     }
   }
 
-  return false;
+  return { ok: false, reason: '应用验证失败：请手动检查应用。' };
 }

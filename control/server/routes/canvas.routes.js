@@ -6,10 +6,11 @@ import multer from 'multer';
 import { fileURLToPath } from 'url';
 import { getSupabase } from '../modules/supabase.js';
 import { callClaudeCode, verifyAndFixApp } from '../modules/claude.js';
-import { restartAppProject, getAppStatus, getAppLogs } from '../modules/process.js';
+import { restartAppProject, getAppStatus, getAppLogs, checkAppServices } from '../modules/process.js';
 import { commitChanges } from '../modules/git.js';
 import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued } from '../modules/websocket.js';
 import { requestQueue, abortedConversations } from '../modules/queue.js';
+import { markFinishing, unmarkFinishing } from '../helpers/task-finishing.js';
 import { extractNaturalText, extractResponse, extractFileInfo, extractAndSaveSkill, extractPageInfo, extractAuthInfo, parseRoutePaths } from '../helpers/output-parser.js';
 import { extractStructuredOutput, isLlmConfigured } from '../modules/llm.js';
 import { collectAllFiles, scanNewFiles, mergeFileAttachments, rescueMisplacedFiles, verifyAppAfterChange, extractSkillsFromTemp } from '../helpers/file-utils.js';
@@ -539,6 +540,25 @@ router.post('/api/projects/:id/request', async (req, res) => {
         markProcessing(conversationId);
         broadcast({ type: 'processing', conversationId, requestId, message: '正在处理需求...' });
 
+        // 收尾阶段被用户中断：更新节点状态、写入说明、广播 cancelled。不保存回复、不广播 completed
+        // （与对话页的任务流程相同，见 conversations.routes.js）
+        const stopIfCancelled = async (stoppedAt) => {
+          if (!abortedConversations.has(conversationId)) return false;
+          const note = `任务已被用户中断（收尾阶段）：${stoppedAt}`;
+          try {
+            const content = { ...requestContent, status: 'error', error: note };
+            const { data: node } = await supabase.from('canvas_nodes').update({ content, updated_at: new Date().toISOString() }).eq('id', requestNode.id).select().single();
+            if (node) broadcast({ type: 'canvas_node_updated', projectId, node });
+          } catch {}
+          try {
+            await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: note });
+          } catch {}
+          console.log(`[Canvas] 任务在收尾阶段被用户中断: conv=${conversationId}（${stoppedAt}）`);
+          clearProcessing(conversationId);
+          broadcast({ type: 'cancelled', conversationId });
+          return true;
+        };
+
         // 查找已有会话 session_id
         let sessionId = null;
         try {
@@ -564,7 +584,8 @@ router.post('/api/projects/:id/request', async (req, res) => {
         try {
           result = await callClaudeCode(contextString, conversationId, attachments, [], [], sessionId);
         } catch (callError) {
-          if (sessionId) {
+          // 用户主动取消不算恢复失败：不重试，也不动已经保存的会话 ID
+          if (sessionId && !callError.aborted) {
             console.warn(`[Canvas Session] 会话恢复失败，回退到新会话: ${callError.message}`);
             try { await supabase.from('conversations').update({ session_id: null }).eq('id', conversationId); } catch {}
             result = await callClaudeCode(contextString, conversationId, attachments, [], [], null);
@@ -572,6 +593,10 @@ router.post('/api/projects/:id/request', async (req, res) => {
             throw callError;
           }
         }
+
+        // 模型执行完毕，进入收尾（登记页面、重启并验证应用、提交版本、保存回复）。
+        // 收尾期间用户仍然可以中断：见 helpers/task-finishing.js
+        markFinishing(conversationId);
 
         // 持久化 session_id
         if (result.sessionId) {
@@ -621,6 +646,9 @@ router.post('/api/projects/:id/request', async (req, res) => {
           }));
         }
 
+        // 可以停下的位置：模型执行完了，结果还没有登记
+        if (await stopIfCancelled('模型已执行完；改动保留在工作区，没有提交版本。')) return;
+
         // 注册页面到 interactive_pages
         if (pageInfos) {
           for (const pageInfo of pageInfos) {
@@ -657,13 +685,22 @@ router.post('/api/projects/:id/request', async (req, res) => {
           }
         }
 
-        // 重启应用并验证
+        // 重启应用并验证。可以停下的位置：页面登记完了，还没有开始重启应用
+        let verify = { ok: true };
+        if (pageInfos && await stopIfCancelled('页面已登记；应用验证没有做，代码没有提交版本。')) return;
         if (pageInfos) {
           broadcast({ type: 'processing', conversationId, requestId, message: '正在重启应用并验证...' });
-          await verifyAppAfterChange(conversationId, requestId, { broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp });
+          verify = await verifyAppAfterChange(conversationId, requestId, {
+            broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp, checkAppServices,
+            shouldStop: () => abortedConversations.has(conversationId)
+          });
+          if (verify.cancelled && await stopIfCancelled('应用验证没有完成；代码没有提交版本。')) return;
         }
+        // 应用验证没有通过时，任务状态是"代码执行完成，但应用验证失败"：回复里留一句说明，原因写成一条系统提示
+        const verifyNote = verify.ok ? '' : '\n\n> 应用验证没有通过。';
 
-        // Git 提交
+        // Git 提交。提交一旦开始就做完；还没有开始时收到中断，就不提交
+        if (await stopIfCancelled(`${verify.ok ? '' : '应用验证没有通过；'}代码没有提交版本。`)) return;
         if (pageInfos || skillInfos) {
           try {
             const gitResult = await commitChanges(`feat: ${prompt.trim().slice(0, 150)}`);
@@ -674,7 +711,7 @@ router.post('/api/projects/:id/request', async (req, res) => {
         // 更新 request 节点状态为完成
         const updatedContent = { ...requestContent, status: 'completed' };
         const naturalText = extractNaturalText(result.stdout);
-        if (naturalText) updatedContent.response = naturalText;
+        if (naturalText) updatedContent.response = naturalText + verifyNote;
 
         const { data: updatedNode } = await supabase
           .from('canvas_nodes')
@@ -717,7 +754,7 @@ router.post('/api/projects/:id/request', async (req, res) => {
         }
 
         // 保存助手回复消息
-        const reply = naturalText || '需求处理完成';
+        const reply = (naturalText || '需求处理完成') + verifyNote;
         const fileAttachments = extractFileInfo(parseSource);
         const allAttachments = [...fileAttachments];
         if (pageInfos) pageInfos.forEach(p => allAttachments.push({ type: 'page_created', name: p.title, route: p.routePath }));
@@ -726,9 +763,14 @@ router.post('/api/projects/:id/request', async (req, res) => {
         const assistantInsert = { conversation_id: conversationId, role: 'assistant', content: reply, raw_output: result.rawOutput || result.stdout };
         if (allAttachments.length > 0) assistantInsert.attachments = allAttachments;
         await supabase.from('messages').insert(assistantInsert);
+        if (!verify.ok) {
+          try {
+            await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: verify.reason });
+          } catch {}
+        }
 
         clearProcessing(conversationId);
-        broadcast({ type: 'completed', conversationId, requestId, message: '完成', pages: pageInfos, skill: skillInfos });
+        broadcast({ type: 'completed', conversationId, requestId, message: verify.ok ? '完成' : '完成（应用验证失败）', pages: pageInfos, skill: skillInfos });
 
       } catch (error) {
         console.error('[Canvas] Claude Code 失败:', error);
@@ -745,12 +787,23 @@ router.post('/api/projects/:id/request', async (req, res) => {
           broadcast({ type: 'canvas_node_updated', projectId, node: errorNode });
         } catch {}
 
-        await supabase
-          .from('messages')
-          .insert({ conversation_id: conversationId, role: 'system', content: `失败: ${error.message}` });
+        if (!error.aborted) {
+          // 用户主动取消时，取消接口已经写入"任务已被用户中断"并广播了 cancelled，这里不再重复报错
+          // 保存失败提示这一步自己出错时（例如任务运行期间会话已被删除，外键不成立）不能把整个服务带崩：
+          // 记下日志，照常结束任务状态并广播出错（与对话页的处理一致）
+          try {
+            await supabase
+              .from('messages')
+              .insert({ conversation_id: conversationId, role: 'system', content: `失败: ${error.message}` });
+          } catch (e) {
+            console.error('[Canvas] 保存失败提示失败:', e.message);
+          }
 
-        clearProcessing(conversationId);
-        broadcast({ type: 'error', conversationId, requestId, message: error.message });
+          clearProcessing(conversationId);
+          broadcast({ type: 'error', conversationId, requestId, message: error.message });
+        }
+      } finally {
+        unmarkFinishing(conversationId);
       }
     });
 

@@ -1,4 +1,4 @@
-import { spawn, execSync } from 'child_process';
+import { spawn, execSync, execFile } from 'child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chownSync, unlinkSync } from 'fs';
 import { resolve as pathResolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -6,6 +6,8 @@ import crypto from 'crypto';
 import { broadcast } from './websocket.js';
 import { getSkillsForPrompt, getSkill } from './skills.js';
 import { sqliteDb } from './sqlite.js';
+import { createTextBlockJoiner } from '../helpers/text-blocks.js';
+import { listSessionProcesses, reclaimProcesses, trackTaskProcesses, withTaskLauncher } from '../helpers/task-processes.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -50,6 +52,16 @@ function initClaudeCmd() {
 }
 
 initClaudeCmd();
+
+/**
+ * 把整个 app 目录交给 claude 用户（CLI 以这个用户运行，需要能写这些文件）。
+ * 命令和超时与原来相同，只是改成异步执行：同步执行期间整个服务（接口、实时消息）都会停顿。
+ */
+function chownAppDir(dir) {
+  return new Promise((resolve, reject) => {
+    execFile('chown', ['-R', `${CLAUDE_UID}:${CLAUDE_GID}`, dir], { timeout: 30000 }, (error) => (error ? reject(error) : resolve()));
+  });
+}
 
 export async function checkClaudeCode() {
   return new Promise((res) => {
@@ -100,8 +112,9 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
     const spawnEnv = { ...process.env };
 
     // 以非 root 用户运行（--dangerously-skip-permissions 要求）
+    // detached：让 CLI 成为一个独立会话的首进程，它自己直接启动的子进程不与控制服务混在一起
     const spawnOpts = {
-      cwd: projectRoot, stdio: ['ignore', 'pipe', 'pipe'], shell: false, env: spawnEnv
+      cwd: projectRoot, stdio: ['ignore', 'pipe', 'pipe'], shell: false, env: spawnEnv, detached: true
     };
     if (CLAUDE_UID !== null) {
       spawnOpts.uid = CLAUDE_UID;
@@ -110,13 +123,16 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
       spawnEnv.USER = 'claude';
     }
 
-    let claude;
-    if (USE_SHELL) {
-      const escapedArgs = claudeArgs.map(arg => `'${arg.replace(/'/g, "'\\''")}'`).join(' ');
-      claude = spawn('/bin/sh', ['-c', `${CLAUDE_CMD} ${escapedArgs}`], spawnOpts);
-    } else {
-      claude = spawn(CLAUDE_CMD, claudeArgs, spawnOpts);
-    }
+    // 经由启动器启动（见 helpers/task-processes.js）：CLI 成为"收养孤儿的进程"，任务里启动的进程即使变成孤儿
+    // 也一直挂在它下面，任务结束后才能可靠地认出并回收。启动器随即替换成 CLI 本身，CLI 的参数、环境都不变
+    const launch = USE_SHELL
+      ? ['/bin/sh', '-c', `${CLAUDE_CMD} ${claudeArgs.map(arg => `'${arg.replace(/'/g, "'\\''")}'`).join(' ')}`]
+      : [CLAUDE_CMD, ...claudeArgs];
+    const [launchCmd, ...launchArgs] = withTaskLauncher(launch);
+    const claude = spawn(launchCmd, launchArgs, spawnOpts);
+
+    // 任务运行期间记录 CLI 的后代进程，CLI 退出后回收其中还在运行的
+    const tracker = claude.pid ? trackTaskProcesses(claude.pid) : null;
 
     // 注册进程，支持外部中断
     if (conversationId) {
@@ -129,6 +145,28 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
     let resultSessionId = null;
     let aborted = false;
     let lineBuf = '';      // stream-json 行缓冲
+    const textBlocks = createTextBlockJoiner();   // 文本块之间补空行；同一文本块的后续内容不补
+
+    // 处理一条解析好的 stream-json 事件。live=false 时只累计文本（用于输出缓冲里最后没换行的那段）
+    const consume = (parsed, live) => {
+      if (parsed.type === 'assistant' && parsed.message?.content) {
+        const eventId = parsed.uuid || '';
+        parsed.message.content.forEach((block, index) => {
+          if (block.type !== 'text') return;
+          const text = typeof block.text === 'string' ? block.text : String(block.text);
+          const piece = textBlocks.push(text, `${eventId}#${index}`, parsed.message.id || '', eventId);
+          textContent += piece;
+          if (live) {
+            process.stdout.write(piece);
+            if (conversationId) {
+              broadcast({ type: 'claude_output', conversationId, message: piece });
+            }
+          }
+        });
+      } else if (parsed.type === 'result') {
+        resultSessionId = parsed.session_id || null;
+      }
+    };
 
     claude.stdout.setEncoding('utf8');
     claude.stdout.on('data', (data) => {
@@ -143,20 +181,7 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
         if (!line) continue;
 
         try {
-          const parsed = JSON.parse(line);
-          if (parsed.type === 'assistant' && parsed.message?.content) {
-            for (const block of parsed.message.content) {
-              if (block.type === 'text') {
-                textContent += block.text;
-                process.stdout.write(block.text);
-                if (conversationId) {
-                  broadcast({ type: 'claude_output', conversationId, message: block.text });
-                }
-              }
-            }
-          } else if (parsed.type === 'result') {
-            resultSessionId = parsed.session_id || null;
-          }
+          consume(JSON.parse(line), true);
         } catch {
           // 非 JSON 行，直接输出
           process.stdout.write(line + '\n');
@@ -170,6 +195,18 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
       process.stderr.write(data);
     });
 
+    // CLI 退出后（正常结束、被取消、异常退出都一样），回收这次任务里启动的、还在运行的进程
+    claude.on('exit', () => {
+      try {
+        const tracked = tracker ? (tracker.stop(), tracker.alive()) : [];
+        const leftovers = new Map(tracked.map(p => [p.pid, p]));
+        for (const p of listSessionProcesses(claude.pid)) if (!leftovers.has(p.pid)) leftovers.set(p.pid, p);
+        reclaimProcesses([...leftovers.values()], { log: (msg) => console.log(msg) });
+      } catch (e) {
+        console.warn('[Claude] 回收任务进程时出错:', e.message);
+      }
+    });
+
     claude.on('close', (code) => {
       try { unlinkSync(promptFile); } catch {}
       activeProcesses.delete(conversationId);
@@ -177,19 +214,13 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
       // 处理行缓冲中剩余的数据
       if (lineBuf.trim()) {
         try {
-          const parsed = JSON.parse(lineBuf.trim());
-          if (parsed.type === 'assistant' && parsed.message?.content) {
-            for (const block of parsed.message.content) {
-              if (block.type === 'text') textContent += block.text;
-            }
-          } else if (parsed.type === 'result') {
-            resultSessionId = parsed.session_id || null;
-          }
+          consume(JSON.parse(lineBuf.trim()), false);
         } catch {}
       }
 
       if (aborted) {
-        reject(new Error('任务已被用户中断'));
+        // 用户主动取消：带上标记，调用方据此不按"失败"处理（不重试、不重复提示）
+        reject(Object.assign(new Error('任务已被用户中断'), { aborted: true }));
         return;
       }
       console.log(`[Claude] 退出码: ${code}`);
@@ -567,9 +598,10 @@ description: <一句话描述 skill 的用途>
   console.log(`[Claude] 工作目录: ${projectRoot}, 会话: ${sessionId || '新会话'}`);
 
   // 所有目录和文件准备完毕后，chown 整个 app 目录给 claude 用户
+  // （异步执行，不阻塞整个服务；仍然等它完成之后才启动 CLI）
   if (CLAUDE_UID !== null) {
     try {
-      execSync(`chown -R ${CLAUDE_UID}:${CLAUDE_GID} ${appPath}`, { shell: '/bin/sh', timeout: 30000 });
+      await chownAppDir(appPath);
     } catch {}
   }
 
@@ -604,10 +636,10 @@ summary: <一句话描述修复了什么>
 `;
 
   console.log(`\n========== Claude Code 修复开始 ==========`);
-  // chown 整个 app 目录给 claude 用户
+  // chown 整个 app 目录给 claude 用户（异步执行，不阻塞整个服务；仍然等它完成之后才启动 CLI）
   if (CLAUDE_UID !== null) {
     try {
-      execSync(`chown -R ${CLAUDE_UID}:${CLAUDE_GID} ${pathResolve(projectRoot, 'app')}`, { shell: '/bin/sh', timeout: 30000 });
+      await chownAppDir(pathResolve(projectRoot, 'app'));
     } catch {}
   }
   return runClaude(prompt, projectRoot, conversationId);

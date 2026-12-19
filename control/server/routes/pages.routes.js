@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import { getSupabase } from '../modules/supabase.js';
 import { getAllPages, getActivePages, registerHeartbeat } from '../modules/heartbeat.js';
 import { isSafeId, resolveInside } from '../helpers/safe-path.js';
+import { withoutPageSecret } from '../helpers/redact.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ICONS_DIR = path.resolve(__dirname, '../../../app/frontend/public/pwa-icons');
@@ -28,10 +29,11 @@ const router = express.Router();
 
 // ==================== 页面 API ====================
 
+// 页面的访问口令不通过接口返回明文（口令仍在数据库里，导出模块在服务端内部照常使用）
 router.get('/api/pages', async (req, res) => {
   try {
     const data = await getAllPages();
-    res.json({ success: true, data });
+    res.json({ success: true, data: (data || []).map(withoutPageSecret) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -40,7 +42,7 @@ router.get('/api/pages', async (req, res) => {
 router.get('/api/pages/active', async (req, res) => {
   try {
     const data = await getActivePages();
-    res.json({ success: true, data });
+    res.json({ success: true, data: (data || []).map(withoutPageSecret) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

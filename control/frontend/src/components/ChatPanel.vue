@@ -135,11 +135,11 @@
           </div>
           <div class="flex flex-col min-w-0 relative">
             <span class="text-sm font-serif font-semibold text-ink-900 mb-1">Claude</span>
-            <div v-if="m.content" class="text-ink-800 text-[15px] leading-relaxed break-words prose-chat" v-html="renderMd(m.content)">
+            <div v-if="m.content" class="text-ink-800 text-[15px] leading-relaxed break-words prose-chat" v-html="renderedMsg(m)">
             </div>
             <!-- Raw output collapsible (execution log) -->
             <div v-if="m.raw_output && m.raw_output !== m.content" class="mt-2">
-              <button @click="toggleRawOutput(m.id)"
+              <button @click="toggleRawOutput(m.id, m)"
                 class="flex items-center gap-1.5 text-xs text-ink-400 hover:text-ink-600 transition-colors py-1">
                 <i :class="expandedRawOutputs.has(m.id) ? 'ph ph-caret-down' : 'ph ph-caret-right'" class="text-[10px]"></i>
                 <i class="ph ph-terminal text-sm"></i>
@@ -147,7 +147,7 @@
               </button>
               <div v-if="expandedRawOutputs.has(m.id)"
                 class="mt-1.5 bg-stone-950 border border-stone-800 rounded-xl px-4 py-3 text-[13px] leading-relaxed max-h-[500px] overflow-y-auto font-mono">
-                <template v-for="(entry, ei) in parseRawOutput(m.raw_output)" :key="ei">
+                <template v-for="(entry, ei) in parsedRaw(m)" :key="ei">
                   <!-- Tool call -->
                   <div v-if="entry.type === 'tool'" class="py-1.5 border-b border-stone-800/50 last:border-0">
                     <div class="flex items-center gap-2">
@@ -283,7 +283,7 @@
             v-html="renderMd(streamingOutput)">
           </div>
           <div v-else class="flex items-center gap-2 text-ink-400 text-sm">
-            <span class="font-serif italic">正在思考</span>
+            <span class="font-serif italic">{{ processingNote || '正在思考' }}</span>
             <div class="flex gap-1">
               <div class="w-1.5 h-1.5 rounded-full bg-brand-300 typing-dot"></div>
               <div class="w-1.5 h-1.5 rounded-full bg-brand-300 typing-dot"></div>
@@ -624,6 +624,8 @@ const props = defineProps({
   conversationId: String,
   messages: Array,
   isProcessing: Boolean,
+  // 处理中气泡里的提示文字（例如收尾阶段的“正在收尾”）；为空时显示“正在思考”
+  processingNote: { type: String, default: '' },
   streamingOutput: { type: String, default: '' },
   chatTitle: { type: String, default: '选择一个对话' },
   todoContent: { type: String, default: null },
@@ -656,10 +658,50 @@ const pasteZoneText = ref('')
 const fileDrawerMsgId = ref(null)
 const expandedRawOutputs = ref(new Set())
 
-function toggleRawOutput(msgId) {
+// 历史消息的渲染结果缓存。流式输出期间整个组件会反复执行渲染函数，
+// 不缓存的话每来一个分片，所有历史消息都要重新解析一遍 Markdown 和原始输出（F7）
+const renderedCache = new Map()        // 消息 ID -> { content, html }
+const parsedRawCache = new Map()       // 消息 ID -> { raw, entries }
+const fullRawOutputs = ref(new Map())  // 消息 ID -> 按需加载的完整原始输出（列表接口只带了开头部分）
+
+function renderedMsg(m) {
+  const hit = renderedCache.get(m.id)
+  if (hit && hit.content === m.content) return hit.html
+  const html = renderMd(m.content)
+  renderedCache.set(m.id, { content: m.content, html })
+  return html
+}
+
+function parsedRaw(m) {
+  const raw = fullRawOutputs.value.get(m.id) || m.raw_output || ''
+  const hit = parsedRawCache.get(m.id)
+  if (hit && hit.raw === raw) return hit.entries
+  const entries = parseRawOutput(raw)
+  parsedRawCache.set(m.id, { raw, entries })
+  return entries
+}
+
+async function toggleRawOutput(msgId, message) {
   const s = new Set(expandedRawOutputs.value)
-  if (s.has(msgId)) s.delete(msgId)
-  else s.add(msgId)
+  if (s.has(msgId)) {
+    s.delete(msgId)
+    expandedRawOutputs.value = s
+    return
+  }
+  // 打开会话时列表接口只带了原始输出的开头部分，展开"执行日志"时再取完整内容（F6）
+  if (message && message.raw_truncated && !fullRawOutputs.value.has(msgId)) {
+    try {
+      const r = await fetch(`/api/messages/${msgId}/raw-output`)
+      const d = await r.json()
+      if (!r.ok || !d.success) throw new Error(d.error || `HTTP ${r.status}`)
+      const next = new Map(fullRawOutputs.value)
+      next.set(msgId, d.data.raw_output || '')
+      fullRawOutputs.value = next
+    } catch (e) {
+      console.error('加载执行日志失败:', e)
+    }
+  }
+  s.add(msgId)
   expandedRawOutputs.value = s
 }
 
@@ -983,16 +1025,29 @@ function formatSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + 'MB'
 }
 
+// 用户是否停在消息列表底部附近（离开底部说明正在往上翻看历史）
+function isNearBottom() {
+  const el = msgsRef.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80
+}
+
+function scrollToBottom() {
+  if (msgsRef.value) msgsRef.value.scrollTop = msgsRef.value.scrollHeight
+  if (streamingRef.value) streamingRef.value.scrollTop = streamingRef.value.scrollHeight
+}
+
+// 消息列表有了新消息：自己发出的消息跟到底部；其他情况只在用户本来就停在底部附近时才跟随
 watch(() => props.messages?.length, () => {
-  nextTick(() => { if (msgsRef.value) msgsRef.value.scrollTop = msgsRef.value.scrollHeight })
+  const last = props.messages?.[props.messages.length - 1]
+  const follow = !last || last.role === 'user' || isNearBottom()
+  if (follow) nextTick(scrollToBottom)
 })
 
-// Auto-scroll streaming output and main container
+// 流式输出：只在用户停在底部附近时自动跟随，回看历史时不把视图拽回底部（F7）
 watch(() => props.streamingOutput, () => {
-  nextTick(() => {
-    if (streamingRef.value) streamingRef.value.scrollTop = streamingRef.value.scrollHeight
-    if (msgsRef.value) msgsRef.value.scrollTop = msgsRef.value.scrollHeight
-  })
+  if (!isNearBottom()) return
+  nextTick(scrollToBottom)
 })
 
 watch(text, () => {

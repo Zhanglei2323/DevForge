@@ -54,6 +54,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { createReconnectingSocket } from '../utils/reconnecting-socket'
 import CanvasToolbar from '../components/canvas/CanvasToolbar.vue'
 import InfiniteCanvas from '../components/canvas/InfiniteCanvas.vue'
 import RequestPanel from '../components/canvas/RequestPanel.vue'
@@ -533,8 +534,7 @@ let ws = null
 function connectWs() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const url = import.meta.env.DEV ? 'ws://localhost:3000' : `${protocol}//${location.host}`
-  ws = new WebSocket(url)
-  ws.onmessage = (e) => {
+  if (!ws) ws = createReconnectingSocket(url, (e) => {    // 断开后自动重连，规则见 utils/reconnecting-socket.js
     try {
       const data = JSON.parse(e.data)
       if (data.type === 'canvas_node_created') {
@@ -565,8 +565,8 @@ function connectWs() {
         }
       }
     } catch {}
-  }
-  ws.onclose = () => { setTimeout(connectWs, 5000) }
+  })
+  ws.open()
 }
 
 onMounted(() => {

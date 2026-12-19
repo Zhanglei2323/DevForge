@@ -2,7 +2,7 @@
 # =============================================================================
 #  安全测试用的隔离实例
 #
-#  用指定镜像启动一个独立的控制服务容器，供 security_test.py 使用：
+#  用指定镜像启动一个独立的控制服务容器，供 security_test.py、stability_test.py 使用：
 #    - 不挂载 docker.sock，不加入项目的 compose 网络 —— 管理不到任何真实容器
 #    - 四个数据目录都是 tmpfs（容器删除即消失），里面没有任何真实数据
 #    - 使用随机生成的测试账号，只写在 deploy/.run/security-lab.env（权限 600）
@@ -11,7 +11,10 @@
 #  涉及删除和覆盖文件的用例只能在这个实例上跑，不要对正式实例跑。
 #
 #  用法：
-#    bash deploy/tests/security-lab.sh start <镜像>     启动并等待就绪
+#    bash deploy/tests/security-lab.sh start <镜像> [claude替身脚本]
+#          不带第三个参数：与正式环境相同的真实 CLI
+#          带第三个参数（如 deploy/tests/fake-claude.sh）：把它挂载为容器里的 /usr/bin/claude，
+#          任务由替身按剧本执行，不调用模型
 #    bash deploy/tests/security-lab.sh status
 #    bash deploy/tests/security-lab.sh stop             保存日志到 deploy/.run/ 后删除容器
 # =============================================================================
@@ -29,9 +32,14 @@ exists() { [ -n "$(dc ps -aq --filter "name=^/${NAME}$")" ]; }
 
 case "${1:-}" in
   start)
-    IMAGE=${2:?用法: security-lab.sh start <镜像>}
+    IMAGE=${2:?用法: security-lab.sh start <镜像> [claude替身脚本]}
     if exists; then echo "隔离实例已在运行（先执行 stop）" >&2; exit 1; fi
     dc image inspect "$IMAGE" >/dev/null
+    FAKE=()
+    if [ -n "${3:-}" ]; then
+    [ -f "$3" ] || { echo "找不到 claude 替身脚本：$3" >&2; exit 1; }
+    FAKE=(-v "$(cd "$(dirname "$3")" && pwd)/$(basename "$3")":/usr/bin/claude:ro)
+    fi
     mkdir -p "$RUN_DIR"
     umask 077
     {
@@ -53,6 +61,7 @@ case "${1:-}" in
         -e APP_PROD_CONTAINER_NAME=security-lab-no-such-container \
         -e GIT_AUTO_PUSH=false \
         -e SHELL_DEBUG_HOST= \
+        "${FAKE[@]}" \
         "$IMAGE" >/dev/null
     for i in $(seq 1 60); do
         if curl -fsS -m 3 -o /dev/null "http://127.0.0.1:${PORT}/api/health" 2>/dev/null; then

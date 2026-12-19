@@ -7,7 +7,8 @@ import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
 import { getSupabase } from '../modules/supabase.js';
 import { callClaudeCode, verifyAndFixApp, abortClaude } from '../modules/claude.js';
-import { restartAppProject, getAppStatus, getAppLogs } from '../modules/process.js';
+import { restartAppProject, getAppStatus, getAppLogs, checkAppServices } from '../modules/process.js';
+import { markFinishing, unmarkFinishing, isFinishing } from '../helpers/task-finishing.js';
 import { commitChanges } from '../modules/git.js';
 import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued, getProcessingList, getQueuedList } from '../modules/websocket.js';
 import { requestQueue, abortedConversations, addToConversationQueue, removeFromConversationQueue, getConversationQueue, shiftConversationQueue, markConversationProcessing, clearConversationProcessing, isConversationBusy } from '../modules/queue.js';
@@ -94,6 +95,10 @@ router.delete('/api/conversations/:id', async (req, res) => {
 
 // ==================== 消息 API ====================
 
+// 打开会话时，每条消息原始输出的上限（字符数）。原始输出动辄几 MB（模型读写过的文件内容都在里面），
+// 整体下载既慢又占内存；完整内容在用户展开"执行日志"时按需获取（见下面的 raw-output 接口）
+const RAW_OUTPUT_LIMIT = 64 * 1024;
+
 router.get('/api/conversations/:id/messages', async (req, res) => {
   try {
     const supabase = getSupabase();
@@ -103,7 +108,34 @@ router.get('/api/conversations/:id/messages', async (req, res) => {
       .eq('conversation_id', req.params.id)
       .order('created_at', { ascending: true });
     if (error) throw error;
-    res.json({ success: true, data });
+    const rows = (data || []).map((row) => {
+      if (typeof row.raw_output === 'string' && row.raw_output.length > RAW_OUTPUT_LIMIT) {
+        return { ...row, raw_output: row.raw_output.slice(0, RAW_OUTPUT_LIMIT), raw_truncated: true };
+      }
+      return row;
+    });
+    res.json({ success: true, data: rows });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 单条消息的完整原始输出（展开"执行日志"时按需加载）
+router.get('/api/messages/:id/raw-output', async (req, res) => {
+  try {
+    if (!isSafeId(req.params.id)) {
+      return res.status(400).json({ success: false, error: '非法的消息 ID' });
+    }
+    const supabase = getSupabase();
+    const { data, error } = await supabase
+      .from('messages')
+      .select('id, raw_output')
+      .eq('id', req.params.id)
+      .single();
+    if (error || !data) {
+      return res.status(404).json({ success: false, error: '消息不存在' });
+    }
+    res.json({ success: true, data: { id: data.id, raw_output: data.raw_output || '' } });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -113,6 +145,21 @@ router.get('/api/conversations/:id/messages', async (req, res) => {
 async function processMessage({ conversationId, messageId, requestId, msgContent, attachments, targetApps, targetSkills, targetStyles, hasAttachments, content, useFlow }) {
   const supabase = getSupabase();
   console.log(`[Queue] processMessage 开始: conv=${conversationId}, msg=${messageId}`);
+
+  // 收尾阶段被用户中断：在可以停下的位置结束任务。取消接口此时没有广播 cancelled（见取消接口），由这里写入说明并广播。
+  // 不保存回复、不广播 completed：用户要的是停下，不是"完成"
+  const stopIfCancelled = async (stoppedAt) => {
+    if (!abortedConversations.has(conversationId)) return false;
+    try {
+      await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: `任务已被用户中断（收尾阶段）：${stoppedAt}` });
+    } catch (e) {
+      console.error('[Queue] 保存中断说明失败:', e.message);
+    }
+    console.log(`[Queue] 任务在收尾阶段被用户中断: conv=${conversationId}（${stoppedAt}）`);
+    clearProcessing(conversationId);
+    broadcast({ type: 'cancelled', conversationId });
+    return true;
+  };
 
   try {
     markProcessing(conversationId);
@@ -179,6 +226,8 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
           sessionId
         });
       } catch (flowError) {
+        // 用户主动取消不算执行失败：不退化重试
+        if (flowError.aborted || abortedConversations.has(conversationId)) throw flowError;
         console.warn(`[Flow] Flow 执行失败，退化为直接调用: ${flowError.message}`);
         // Flow 失败时退化为普通模式
         result = await callClaudeCode(effectiveMsg, conversationId, attachments, targetApps, targetSkills, sessionId, targetStyles);
@@ -188,8 +237,9 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
       try {
         result = await callClaudeCode(effectiveMsg, conversationId, attachments, targetApps, targetSkills, sessionId, targetStyles);
       } catch (callError) {
-        // 如果 --resume 失败（会话丢失/损坏），回退到新会话重试
-        if (sessionId) {
+        // 如果 --resume 失败（会话丢失/损坏），回退到新会话重试。
+        // 用户主动取消不算恢复失败：不重试，也不动已经保存的会话 ID
+        if (sessionId && !callError.aborted) {
           console.warn(`[Session] 会话 ${sessionId} 恢复失败，回退到新会话: ${callError.message}`);
           try {
             await supabase.from('conversations').update({ session_id: null }).eq('id', conversationId);
@@ -200,6 +250,10 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
         }
       }
     }
+
+    // 模型执行完毕，进入收尾（登记页面、重启并验证应用、提交版本、保存回复）。
+    // 收尾期间用户仍然可以中断：不打断正在进行的那一步，在下一个可以停下的位置结束。见 helpers/task-finishing.js
+    markFinishing(conversationId);
 
     // 持久化 session_id，下次消息可通过 --resume 恢复完整上下文
     if (result.sessionId) {
@@ -277,6 +331,8 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
       const responseAttachments = [...responseFiles];
       if (skillInfos) skillInfos.forEach(s => responseAttachments.push({ type: 'skill_created', name: s.name, description: s.description }));
       if (styleInfos) styleInfos.forEach(s => responseAttachments.push({ type: 'style_created', name: s.name, folder: s.folder, description: s.description }));
+      // 可以停下的位置：模型回复完了，回复还没有保存
+      if (await stopIfCancelled('模型已回复完毕，回复没有保存。')) return;
       const insertData = { conversation_id: conversationId, role: 'assistant', content: responseText, raw_output: result.rawOutput || result.stdout };
       if (responseAttachments.length > 0) insertData.attachments = responseAttachments;
 
@@ -287,6 +343,9 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
       broadcast({ type: 'completed', conversationId, requestId, message: '完成', skill: skillInfos, styles: styleInfos });
       return;
     }
+
+    // 可以停下的位置：模型执行完了，结果还没有登记
+    if (await stopIfCancelled('模型已执行完；改动保留在工作区，没有提交版本。')) return;
 
     // 3. 提取页面信息（支持多个，优先从 Gemini 结构化输出，其次路由 diff 自动检测）
     let pageInfos = extractPageInfo(parseSource, content?.trim() || '');
@@ -339,13 +398,21 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
       }
     }
 
-    // 3.5 页面变更后重启应用并验证
+    // 3.5 页面变更后重启应用并验证。可以停下的位置：页面登记完了，还没有开始重启应用
+    let verify = { ok: true };
+    if (pageInfos && await stopIfCancelled('页面已登记；应用验证没有做，代码没有提交版本。')) return;
     if (pageInfos) {
       broadcast({ type: 'processing', conversationId, requestId, message: '正在重启应用并验证...' });
-      await verifyAppAfterChange(conversationId, requestId, { broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp });
+      verify = await verifyAppAfterChange(conversationId, requestId, {
+        broadcast, restartAppProject, getAppStatus, getAppLogs, verifyAndFixApp, checkAppServices,
+        shouldStop: () => abortedConversations.has(conversationId)
+      });
+      // 验证期间被中断：已经开始的重启做完了，在等待应用启动时或下一次尝试之前停下
+      if (verify.cancelled && await stopIfCancelled('应用验证没有完成；代码没有提交版本。')) return;
     }
 
-    // 3.6 Git 自动提交代码变更
+    // 3.6 Git 自动提交代码变更。提交一旦开始就做完；还没有开始时收到中断，就不提交
+    if (await stopIfCancelled(`${verify.ok ? '' : '应用验证没有通过；'}代码没有提交版本。`)) return;
     if (pageInfos || skillInfos || styleInfos) {
       try {
         const gitResult = await commitChanges(`feat: ${(content || msgContent || '').trim().slice(0, 150)}`);
@@ -357,7 +424,9 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
     const naturalText = extractNaturalText(result.stdout);
     let fileAttachments = extractFileInfo(parseSource);
     fileAttachments = mergeFileAttachments(fileAttachments, scannedFiles);
-    const reply = naturalText || '需求处理完成';
+    // 应用验证没有通过时，任务状态是"代码执行完成，但应用验证失败"：回复里留一句说明，
+    // 原因像"失败""任务已被用户中断"一样写成一条系统提示（在回复之后保存，显示在回复下面）
+    const reply = (naturalText || '需求处理完成') + (verify.ok ? '' : '\n\n> 应用验证没有通过。');
 
     const allAttachments = [...fileAttachments];
     if (pageInfos) pageInfos.forEach(p => allAttachments.push({ type: 'page_created', name: p.title, route: p.routePath }));
@@ -369,10 +438,32 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
     if (allAttachments.length > 0) assistantInsert.attachments = allAttachments;
 
     await supabase.from('messages').insert(assistantInsert);
+    if (!verify.ok) {
+      try {
+        await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: verify.reason });
+      } catch (e) {
+        console.error('[Server] 保存应用验证失败提示失败:', e.message);
+      }
+    }
 
     clearProcessing(conversationId);
-    broadcast({ type: 'completed', conversationId, requestId, message: '完成', pages: pageInfos, skill: skillInfos, styles: styleInfos });
+    broadcast({ type: 'completed', conversationId, requestId, message: verify.ok ? '完成' : '完成（应用验证失败）', pages: pageInfos, skill: skillInfos, styles: styleInfos });
   } catch (error) {
+    if (error.aborted || abortedConversations.has(conversationId)) {
+      // 用户主动取消（Flow 模式的取消错误没有标记，用中断标记识别）：
+      // 取消接口已经写入"任务已被用户中断"并广播了 cancelled，这里不再重复报错
+      console.log(`[Queue] 任务已被用户取消: conv=${conversationId}`);
+      clearProcessing(conversationId);
+      // 收尾阶段被中断、而收尾中的某一步自己出错了：取消接口在收尾阶段没有广播过 cancelled（见取消接口），
+      // 由这里补上，否则界面会一直显示处理中
+      if (isFinishing(conversationId)) {
+        broadcast({ type: 'cancelled', conversationId });
+        try {
+          await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: '任务已被用户中断' });
+        } catch {}
+      }
+      return;
+    }
     console.error(`[Server] Claude Code 失败 (conv=${conversationId}):`, error);
 
     try {
@@ -385,20 +476,19 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
 
     clearProcessing(conversationId);
     broadcast({ type: 'error', conversationId, requestId, message: error.message });
+  } finally {
+    unmarkFinishing(conversationId);
   }
   console.log(`[Queue] processMessage 结束: conv=${conversationId}, msg=${messageId}`);
 }
 
 // 处理完一条消息后，检查对话队列中的下一条消息
 function processNextInConversationQueue(conversationId) {
-  // 检查是否已被用户中断
+  // 这个任务是被用户取消的：中断标记到此为止。
+  // 排队在取消之前的消息已经由取消接口移出队列，队列里现在只可能有取消之后才发来的消息，照常处理
   if (abortedConversations.has(conversationId)) {
     abortedConversations.delete(conversationId);
     clearQueued(conversationId);
-    clearConversationProcessing(conversationId);
-    // 清空该对话的所有排队消息
-    while (shiftConversationQueue(conversationId)) {}
-    return;
   }
 
   const next = shiftConversationQueue(conversationId);
@@ -703,20 +793,26 @@ router.delete('/api/conversations/:id/queue/:messageId', async (req, res) => {
 router.post('/api/conversations/:id/cancel', async (req, res) => {
   const conversationId = req.params.id;
 
-  // 1. 尝试终止正在运行的 Claude 进程和 Flow
+  // 0. 先看清这个对话有没有尚未结束的任务（排队等待、正在运行），以及它的模型是否已经执行完、正在收尾
+  const inFlight = isConversationBusy(conversationId);
+  const finishing = isFinishing(conversationId);
+
+  // 1. 尝试终止正在运行的 Claude 进程和 Flow（收尾阶段只可能是自动修复的那一次调用）
   const wasRunning = abortClaude(conversationId);
   abortFlow(conversationId);
 
-  // 2. 标记为已中断（如果任务还在队列中，执行时会跳过）
-  abortedConversations.add(conversationId);
+  // 2. 标记为已中断（如果任务还在队列中，执行时会跳过；正在收尾的任务据此在下一个可以停下的位置结束）。
+  //    只在确实有任务时才标记：空闲时也标记的话，这个标记会一直留着，把之后发来的第一条消息悄悄丢掉
+  if (wasRunning || inFlight || finishing) {
+    abortedConversations.add(conversationId);
+  }
+  const interrupted = wasRunning || inFlight || finishing;
 
-  // 3. 清理状态
-  clearProcessing(conversationId);
-  clearQueued(conversationId);
-  clearConversationProcessing(conversationId);
-
-  // 4. 清空该对话的消息队列，并删除排队的用户消息
+  // 4. 清掉排队中的消息：先从队列摘除（之后新来的消息不会被误删），再删除数据库里的记录
   const pendingMessages = getConversationQueue(conversationId);
+  for (const item of pendingMessages) {
+    removeFromConversationQueue(conversationId, item.messageId);
+  }
   if (pendingMessages.length > 0) {
     try {
       const supabase = getSupabase();
@@ -724,21 +820,39 @@ router.post('/api/conversations/:id/cancel', async (req, res) => {
         await supabase.from('messages').delete().eq('id', item.messageId);
       }
     } catch {}
-    while (shiftConversationQueue(conversationId)) {}
   }
 
-  // 5. 写入中断消息
-  try {
-    const supabase = getSupabase();
-    await supabase
-      .from('messages')
-      .insert({ conversation_id: conversationId, role: 'system', content: '任务已被用户中断' });
-  } catch {}
+  if (finishing) {
+    // 模型已经执行完，任务正在收尾（登记页面、重启并验证应用、提交版本、保存回复）。
+    // 这些步骤不适合强行打断：让当前这一步做完，任务会在下一个可以停下的位置结束，
+    // 由它自己写入"停在了哪一步"的说明并广播 cancelled。
+    // 这里不结束"处理中"状态：否则界面会先显示已取消，随后又收到这一步的结果
+    broadcast({ type: 'processing', conversationId, message: '正在收尾：当前步骤完成后停止' });
+    return res.json({ success: true, wasRunning, interrupted: true, finishing: true });
+  }
 
-  // 6. 广播中断事件
+  // 3. 界面状态：不再显示为处理中 / 排队中
+  clearProcessing(conversationId);
+  clearQueued(conversationId);
+
+  // 5. 任务的"占用"标记：正在收尾的那个任务由它自己的回调结束时再释放，
+  //    这期间新来的消息会排到它后面、等它结束后接着处理，而不是和它同时运行
+  if (!inFlight) clearConversationProcessing(conversationId);
+
+  // 6. 确实打断了任务（或清掉了排队中的消息），才写入中断提示
+  if (interrupted || pendingMessages.length > 0) {
+    try {
+      const supabase = getSupabase();
+      await supabase
+        .from('messages')
+        .insert({ conversation_id: conversationId, role: 'system', content: '任务已被用户中断' });
+    } catch {}
+  }
+
+  // 7. 广播中断事件（界面据此结束"处理中"状态）
   broadcast({ type: 'cancelled', conversationId });
 
-  res.json({ success: true, wasRunning });
+  res.json({ success: true, wasRunning, interrupted: interrupted || pendingMessages.length > 0 });
 });
 
 export default router;

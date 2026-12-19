@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """模型链路对照测试：同一组任务分别走 Docker 直连与 Nginx，逐项记录判定结果、计数与耗时。
 
-!! 正式运行会真实调用模型、创建两个测试会话和一个测试应用（路由 /compare-counter-<标签>），
+!! 正式运行会真实调用模型、创建两个测试会话和一个测试应用（路由 /compare-counter-<标签>-<随机后缀>，每次都是新页面），
 !! 并触发应用容器重启。请确认没有其他人正在使用系统时再运行。
 
 用法:
@@ -204,13 +204,17 @@ def cleanup(c, dk, pre, conv_ids, R):
     def pages():
         return c.get('/api/pages').json().get('data') or []
 
+    # 先删页面记录，再删会话。顺序不能反：会话删除后，页面记录上的会话 ID 会被清空，
+    # 就认不出哪些页面是本次测试登记的了（TASK-04C 期间每次运行都会因此留下一条停用的页面记录）
+    mine = [p for p in pages() if p.get('id') not in pre['page_ids'] and p.get('conversation_id') in conv_ids]
+    for p in mine:
+        r = c.request('DELETE', '/api/pages/%s' % p['id'])
+        R.add('清理 · 测试页面 %s' % p.get('route_path'), r.status == 200, 'HTTP %s' % r.status)
     for cid in conv_ids:
         r = c.request('DELETE', '/api/conversations/%s' % cid)
         R.add('清理 · 测试会话 %s' % str(cid)[:8], r.status == 200, 'HTTP %s' % r.status)
-    for p in pages():
-        if p.get('id') not in pre['page_ids'] and p.get('conversation_id') in conv_ids:
-            r = c.request('DELETE', '/api/pages/%s' % p['id'])
-            R.add('清理 · 测试页面 %s' % p.get('route_path'), r.status == 200, 'HTTP %s' % r.status)
+    left = [p.get('route_path') for p in pages() if p.get('id') not in pre['page_ids'] and p.get('conversation_id') in conv_ids]
+    R.add('清理 · 页面记录', bool(mine) and not left, '本次测试登记的页面记录 %d 条，清理后剩余 %d 条' % (len(mine), len(left)))
 
     why = None
     if not pre['head']:
@@ -277,6 +281,14 @@ def main():
         msgs = c.get('/api/conversations/%s/messages' % conv_id).json().get('data') or []
         return next((m for m in reversed(msgs) if m.get('role') == 'assistant'), {})
 
+    def full_raw(msg):
+        """消息的完整原始输出。消息列表只带来开头部分（raw_truncated）时，向按需获取的接口取完整内容"""
+        if msg.get('raw_truncated'):
+            r = c.get('/api/messages/%s/raw-output' % msg.get('id'))
+            if r.status == 200:
+                return (r.json().get('data') or {}).get('raw_output') or ''
+        return msg.get('raw_output') or ''
+
     print('=== 模型链路对照测试 [%s]  %s ===' % (a.label or '预检', time.strftime('%F %T')))
     print('控制台 %s，应用 %s' % (a.control, a.app))
     r = c.post('/api/auth/login', {'username': env.get('AUTH_USERNAME', ''), 'password': env.get('AUTH_PASSWORD', '')}, use_cookies=False)
@@ -322,7 +334,8 @@ def main():
             print('预检项未通过（模型未配置、控制台连不上，或任务队列不为空——有人在用系统时不运行），不执行正式测试。')
             return 1
 
-        route = '/compare-counter-' + re.sub(r'[^a-z0-9]', '-', a.label.lower())
+        # 路由名带随机后缀，每次运行都创建全新的页面。用固定名字的话，以前运行留下的同名页面会让模型直接复用，测不到"创建"
+        route = '/compare-counter-%s-%s' % (re.sub(r'[^a-z0-9]', '-', a.label.lower()), os.urandom(2).hex())
         print('初始状态: 会话 %d 个，页面 %d 个；测试路由 %s' % (len(pre['conv_ids']), len(pre['page_ids']), route))
 
         def send(conv_id, text, limit):
@@ -402,7 +415,7 @@ def main():
 
         prompt3 = '请先用 Bash 工具执行命令 pwd，再用 Write 工具创建文件 app/temp/%s/tool-proof.txt，文件内容只有一行：OK。完成后只回复：工具测试完成。' % conv
         x = send(conv, prompt3, 360)
-        raw = last_assistant(conv).get('raw_output') or ''
+        raw = full_raw(last_assistant(conv))
         n_use = len(re.findall(r'"type":\s*"tool_use"', raw))
         n_res = len(re.findall(r'"type":\s*"tool_result"', raw))
         proof = dk.run('exec', CONTROL_CONTAINER, 'cat', '%s/temp/%s/tool-proof.txt' % (APP_REPO, conv))
@@ -433,6 +446,12 @@ def main():
         R.add('M4 创建测试应用', done(x) and bool(page) and route in router_src and preview == 200 and restarted and comp_ok,
               '结束事件=%s；页面已登记=%s；路由已注册=%s；新增文件 %d 个（其中页面文件 %d 个，均可编译=%s）；预览 HTTP %s；应用已重启=%s；应用恢复=%s；耗时 %.1fs' % (
                   x['ev'], bool(page), route in router_src, len(added), len(views), comp_ok, preview, restarted, ready, x['dur']))
+        if not page:
+            # 页面没有登记时的诊断信息（不计入判定）：路由在文件里的实际写法、回复里有没有页面标记、模型改了哪些文件
+            print('[INFO] M4 诊断：页面未登记。路由在文件中的写法：%s；助手回复含 [PAGE_INFO] 标记=%s；模型改动的文件：%s' % (
+                ' | '.join(l.strip()[:110] for l in router_src.split('\n') if route in l)[:320] or '（没有找到）',
+                '[PAGE_INFO]' in (last_assistant(conv2).get('content') or ''),
+                ', '.join((git_out(dk, '-C', APP_REPO, '-c', 'safe.directory=' + APP_REPO, 'status', '--porcelain') or '').split('\n')[:8]) or '无'), flush=True)
         R.add('M4 流式输出', done(x) and x['first'] is not None,
               '输出分片 %d 个，首个有效输出 %.1fs（完成前到达），处理阶段提示 %d 条；事件: %s' % (x['chunks'], x['first'] if x['first'] is not None else -1, x['proc'], seq(x)))
         R.metrics['M4'] = {'dur': x['dur'], 'chunks': x['chunks'], 'first': x['first']}

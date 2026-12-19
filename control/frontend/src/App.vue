@@ -138,6 +138,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import SettingsModal from './components/SettingsModal.vue'
 import LogPanel from './components/LogPanel.vue'
+import { createReconnectingSocket } from './utils/reconnecting-socket'
 
 const router = useRouter()
 const API = ''
@@ -318,20 +319,22 @@ function clearCurrentLogs() {
 function connectWs() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const url = import.meta.env.DEV ? 'ws://localhost:3000' : `${protocol}//${location.host}`
-  ws = new WebSocket(url)
-  ws.onmessage = (e) => {
-    try {
-      const data = JSON.parse(e.data)
-      if (data.type === 'app_logs' && data.logs) {
-        appendLogText(data.logs, appLogLines)
-      } else if (data.type === 'control_logs' && data.logs) {
-        appendLogText(data.logs, controlLogLines)
-      } else if (data.type === 'shell_logs' && data.logs) {
-        appendLogText(data.logs, shellLogLines)
-      }
-    } catch {}
+  if (!ws) {
+    // 断开后自动重连（规则见 utils/reconnecting-socket.js）；重复调用 connectWs 不会产生第二条连接
+    ws = createReconnectingSocket(url, (e) => {
+      try {
+        const data = JSON.parse(e.data)
+        if (data.type === 'app_logs' && data.logs) {
+          appendLogText(data.logs, appLogLines)
+        } else if (data.type === 'control_logs' && data.logs) {
+          appendLogText(data.logs, controlLogLines)
+        } else if (data.type === 'shell_logs' && data.logs) {
+          appendLogText(data.logs, shellLogLines)
+        }
+      } catch {}
+    })
   }
-  ws.onclose = () => { setTimeout(connectWs, 5000) }
+  ws.open()
 }
 
 // ---- Fix Bug ----

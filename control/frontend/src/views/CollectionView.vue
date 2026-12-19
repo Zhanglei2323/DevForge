@@ -674,7 +674,13 @@ async function savePwaSettings() {
     if (pwaIconFile.value) {
       const form = new FormData()
       form.append('icon', pwaIconFile.value)
-      await fetch(`${API}/api/pages/${pwaPage.value.id}/pwa-icon`, { method: 'POST', body: form })
+      const iconRes = await fetch(`${API}/api/pages/${pwaPage.value.id}/pwa-icon`, { method: 'POST', body: form })
+      const iconData = await iconRes.json().catch(() => ({}))
+      if (!iconRes.ok || !iconData.success) {
+        // 上传没有成功（例如图片格式不支持、页面已不存在）：留在弹窗里并说明原因，不继续保存其余设置
+        alert(`图标上传失败：${iconData.error || `HTTP ${iconRes.status}`}`)
+        return
+      }
       pwaIconFile.value = null
     }
 

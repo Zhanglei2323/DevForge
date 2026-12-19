@@ -32,3 +32,14 @@ export function redactSecrets(value) {
   }
   return value;
 }
+
+/**
+ * 页面记录通过接口返回之前，去掉访问口令（TASK-04A 的 U12）。
+ * 口令仍按原样保存在数据库里，导出模块在服务端内部照常使用；这里只是不再把明文发给浏览器。
+ * 用 hasAuthPassword 告知是否已经设置过口令。
+ */
+export function withoutPageSecret(page) {
+  if (!page || typeof page !== 'object') return page;
+  const { auth_password, ...rest } = page;
+  return { ...rest, hasAuthPassword: !!auth_password };
+}

@@ -25,6 +25,7 @@
       :conversationId="activeId"
       :messages="messages"
       :isProcessing="isProcessing"
+      :processingNote="cancelNote.id && cancelNote.id === activeId ? cancelNote.text : ''"
       :streamingOutput="streamingOutput"
       :chatTitle="currentTitle"
       :todoContent="todoContent"
@@ -73,6 +74,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import ConversationList from '../components/ConversationList.vue'
 import ChatPanel from '../components/ChatPanel.vue'
+import { createReconnectingSocket } from '../utils/reconnecting-socket'
 
 const API = ''
 
@@ -80,9 +82,14 @@ const conversations = ref([])
 const activeId = ref(null)
 const messages = ref([])
 const isProcessing = ref(false)
+// 收尾阶段点了中断：任务要先做完当前这一步才会停，这里记下提示文字和它所属的对话（任务结束时清空）
+const cancelNote = ref({ id: '', text: '' })
+const FINISHING_NOTE = '正在收尾：当前步骤完成后停止'
+const clearCancelNote = (id) => { if (cancelNote.value.id && cancelNote.value.id === id) cancelNote.value = { id: '', text: '' } }
 const streamingOutput = ref('')
 const showSidebar = ref(false)
-let ws = null
+let socket = null
+let hasConnected = false        // 是否已经成功连过一次：重连时需要补拉断线期间的变化
 const processingList = ref([])
 const queuedList = ref([])
 const unreadSet = ref(new Set())
@@ -354,7 +361,11 @@ function cancelParallel() {
 async function cancelTask() {
   if (!activeId.value) return
   try {
-    await fetch(`${API}/api/conversations/${activeId.value}/cancel`, { method: 'POST' })
+    const r = await fetch(`${API}/api/conversations/${activeId.value}/cancel`, { method: 'POST' })
+    const d = await r.json().catch(() => ({}))
+    // 模型已经执行完、任务正在收尾（重启应用、提交版本）时不会立刻停下：告诉用户当前这一步做完才会停。
+    // 应答回来时任务如果已经停下（界面上已不在处理中），就不再显示提示
+    cancelNote.value = d.finishing && isProcessing.value ? { id: activeId.value, text: FINISHING_NOTE } : { id: '', text: '' }
   } catch (e) {
     console.error('Cancel failed:', e)
   }
@@ -363,8 +374,8 @@ async function cancelTask() {
 function connectWs() {
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const url = import.meta.env.DEV ? 'ws://localhost:3000' : `${protocol}//${location.host}`
-  ws = new WebSocket(url)
-  ws.onmessage = async (e) => {
+  // 断开后自动重连（规则见 utils/reconnecting-socket.js）；组件卸载后不再重连
+  socket = createReconnectingSocket(url, async (e) => {
     const data = JSON.parse(e.data)
 
     if (data.type === 'connected') {
@@ -380,6 +391,12 @@ function connectWs() {
       if (activeId.value) {
         isProcessing.value = processingList.value.includes(activeId.value)
       }
+      if (hasConnected) {
+        // 断线重连：断线期间到达的消息和任务结果不会补发，重新拉取当前会话
+        fetchConvs()
+        if (activeId.value) fetchMessages(activeId.value)
+      }
+      hasConnected = true
       return
     }
 
@@ -446,6 +463,14 @@ function connectWs() {
       return // silently consumed for now
     }
 
+    // 收尾阶段点了中断：服务端广播的“正在收尾”提示和中断接口的应答谁先到不一定，哪一个到了都显示提示；
+    // 其余带着 conversationId 的事件（任务结束、下一条消息开始）到来时撤掉提示
+    if (data.conversationId && data.type === 'processing' && String(data.message || '').startsWith('正在收尾')) {
+      cancelNote.value = { id: data.conversationId, text: FINISHING_NOTE }
+    } else if (data.conversationId) {
+      clearCancelNote(data.conversationId)
+    }
+
     if (data.type === 'processing') {
       if (data.conversationId) {
         processingList.value = [...new Set([...processingList.value, data.conversationId])]
@@ -509,8 +534,8 @@ function connectWs() {
       const conv = conversations.value.find(c => c.id === data.conversationId)
       if (conv) conv.title = data.title
     }
-  }
-  ws.onclose = () => setTimeout(connectWs, 5000)
+  })
+  socket.open()
 }
 
 // 监听来自 App.vue 的对话切换事件（一键修Bug触发）
@@ -564,7 +589,7 @@ onMounted(() => {
   window.addEventListener('switch-conversation', onSwitchConversation)
 })
 onUnmounted(() => {
-  if (ws) ws.close()
+  if (socket) socket.close()
   stopTodoPoll()
   window.removeEventListener('switch-conversation', onSwitchConversation)
 })

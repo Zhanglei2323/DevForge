@@ -87,15 +87,43 @@ export async function stopAppProject() {
 
 /**
  * 重启应用容器
+ * 互斥：一次重启还在进行时，再次调用不会再重启一遍，而是等同一次结束（两个任务同时改动页面时不会并发重启同一个服务）
  */
+let restartInProgress = null;
+
 export async function restartAppProject() {
-  console.log(`[Process] 重启应用容器: ${APP_CONTAINER}`);
+  if (restartInProgress) return restartInProgress;
+  restartInProgress = (async () => {
+    console.log(`[Process] 重启应用容器: ${APP_CONTAINER}`);
+    try {
+      await dockerExec(`docker restart ${APP_CONTAINER}`);
+      await new Promise(r => setTimeout(r, 3000));
+      return { success: true };
+    } catch (error) {
+      throw new Error(`重启应用容器失败: ${error.message}`);
+    }
+  })();
   try {
-    await dockerExec(`docker restart ${APP_CONTAINER}`);
-    await new Promise(r => setTimeout(r, 3000));
-    return { success: true };
-  } catch (error) {
-    throw new Error(`重启应用容器失败: ${error.message}`);
+    return await restartInProgress;
+  } finally {
+    restartInProgress = null;
+  }
+}
+
+/**
+ * 应用的前端开发服务器和后端是否真的在响应。
+ * 容器在运行不代表服务正常：后端启动失败时 node --watch 会不停地重新启动它，容器状态一直是"运行中"。
+ * 请求从应用容器内部发起（不依赖控制容器到应用容器的网络），返回 { frontend, backend }；
+ * 无法确认时（命令本身失败，例如容器没有运行）返回 null，调用方退回到只看容器状态。
+ */
+export async function checkAppServices() {
+  const script = "Promise.all(['http://127.0.0.1:3001/api/app/health','http://127.0.0.1:5174/'].map(u=>fetch(u,{signal:AbortSignal.timeout(4000)}).then(r=>r.ok,()=>false))).then(a=>{console.log(JSON.stringify(a))})";
+  try {
+    const out = await dockerExec(`docker exec ${APP_CONTAINER} node -e "${script}"`);
+    const [backend, frontend] = JSON.parse(out.trim().split('\n').pop());
+    return { frontend: frontend === true, backend: backend === true };
+  } catch {
+    return null;
   }
 }
 

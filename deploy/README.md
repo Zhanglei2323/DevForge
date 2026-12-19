@@ -85,12 +85,17 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 - `backup.sh` / `restore.sh`：数据卷的备份与恢复（迁移、重大操作前留底）。
 - `tests/nginx_checks.py`：Nginx 专项检查（根路径 WebSocket 长连接、HMR、调试接口拦截、缓存头、上传体积、iframe、版本与框架标识、延迟）。
 - `tests/model_test.py`：模型链路对照测试（对话、流式输出、工具调用、会话恢复、创建与修改应用），同一组任务分别走直连与 Nginx。
+- `tests/server_unit_test.sh`（含 `server_unit_test.mjs`）：服务端单元测试——文本块拼接、任务进程回收、应用验证结果、重启互斥、页面口令不外泄。在 control 镜像的一次性容器里执行，不碰真实数据。
+- `tests/stability_test.py`、`tests/fake-claude.sh`：稳定性回归——用 CLI 替身在隔离实例上重现任务取消、遗留进程回收、验证失败、服务停顿等场景，不调用模型。
+- `tests/task_flow_test.py`：在正式实例上真实调用模型，串起取消、断线重连、进程回收、并发重启的完整任务流程；修复前后各跑一次做对照。
+- `tests/payload_probe.py`：只读探针——历史消息的加载体积、页面口令是否经接口外泄。
+- `tests/deploy_verify.sh`：部署核对——运行中的控制容器里是不是测试过的那一份代码。
 - `KNOWN-ISSUES.md`：原始项目里已存在的问题，以及 TASK-04B 期间新发现、尚未修改的问题（现象、复现、缓解、最小修复方向）。
 - `bin/dkr`：当前会话早于加入 docker 组时，以 docker 组身份执行 docker。
 - `bin/resource-monitor.sh`、`bin/oom-watch.sh`：资源采样与 OOM 事件记录。
 - `tests/git-secret-scan.py`：提交前扫描 Git 暂存区的敏感信息（先运行 `--selftest`）。
 - `tests/regen-check.sh`：验证未入库的构建产物可以由源码重新生成。
-- `tests/security_test.py`、`tests/security-lab.sh`、`tests/markdown_xss_test.sh`（含 `markdown_xss_test.mjs`、`frontend_bundle_test.mjs`）、`tests/chat_stream_test.py`、`tests/skill_chat_test.py`：安全回归测试，见「安全回归测试」一节。
+- `tests/security_test.py`、`tests/security-lab.sh`、`tests/markdown_xss_test.sh`（含 `markdown_xss_test.mjs`、`frontend_bundle_test.mjs`、`frontend_behavior_test.mjs`、`frontend_harness.mjs`）、`tests/chat_stream_test.py`、`tests/skill_chat_test.py`：安全回归测试，见「安全回归测试」一节。
 
 `selfsystem_test.py` 支持 `--non-disruptive`：不创建数据、不改动文件、不重启容器，适合有人在用系统时验证代理路径。
 运行期产生的日志与 PID 写在 `deploy/.run/`，已被 Git 忽略。
@@ -106,7 +111,7 @@ python3 -I -B deploy/tests/model_test.py --label nginx  --control http://127.0.0
 ```
 
 两次输出的最后一行 `METRICS` 是各项耗时，直接对比即可。默认保留测试会话与测试应用以便在网页中查看；
-加 `--cleanup` 会在结束后删除测试会话与页面记录，并用产品自带的回滚接口把应用代码还原到测试前的提交
+加 `--cleanup` 会在结束后删除测试登记的页面记录和测试会话（先删页面记录再删会话：会话删除后页面记录上的会话 ID 会被清空），并用产品自带的回滚接口把应用代码还原到测试前的提交
 （仅当测试开始时工作区干净、且测试期间的提交全部由测试产生时才还原），这样第二次运行与第一次的初始状态一致。
 不加 `--cleanup` 时，第二次运行的初始代码里会多出第一次生成的测试页面，模型的产出会受它影响。
 
@@ -145,6 +150,56 @@ python3 -I -B deploy/tests/security_test.py --label Nginx --control http://127.0
 
 四个脚本都以退出码表示失败数；`security_test.py --json <文件>`、`chat_stream_test.py --json <文件>`、`skill_chat_test.py --json <文件>` 另存结果。
 `markdown_xss_test.sh` 首次运行会把测试专用的 jsdom 装到 `deploy/.run/test-deps/`（不进入项目依赖和镜像）。
+它依次执行三个脚本：渲染模块、构建产物的登录与设置流程、前端行为（长会话渲染开销、回看历史时的滚动位置、断线重连、执行日志按需加载、图标上传失败提示、收尾阶段中断时的提示）。
+后两个脚本在 jsdom 里启动构建出的前端，能证明界面操作走通了、发出了什么请求、渲染出什么 DOM，但不是浏览器测试，页面观感仍需人工确认。
+
+## 稳定性回归测试（TASK-04C）
+
+修复前后的对照用的是同一套脚本和同一套判定标准：把镜像换成修复前的那个再跑一遍，失败的那些行就是这次修复解决的问题。
+修复前的镜像保留为 `self-system-control:task-04b`（TASK-04C 之前）和 `self-system-control:task-04c`（TASK-04C 收尾修复之前）。
+
+```bash
+# 1. 服务端单元测试：一次性容器，docker 命令换成替身，不碰真实数据
+bash deploy/tests/server_unit_test.sh self-system-control:latest
+
+# 2. 隔离实例 + CLI 替身：任务取消、遗留进程回收（含看护进程、两个任务同时运行）、验证失败不显示成完成、
+#    收尾阶段中断、服务停顿（不调用模型，十分钟以内）
+bash deploy/tests/security-lab.sh start self-system-control:latest deploy/tests/fake-claude.sh
+python3 -I -B deploy/tests/stability_test.py --label 修复后 --json deploy/.run/stability-after.json
+bash deploy/tests/security-lab.sh stop
+
+# 3. 正式实例 + 真实模型：完整任务流程（约 20 分钟、十几次模型调用；会重启应用容器，并强制结束测试自己的两个模型进程，
+#    请在没有人使用系统时运行）
+python3 -I -B deploy/tests/task_flow_test.py --label 修复后 --control http://127.0.0.1:42617 --json deploy/.run/task-flow-after.json
+
+# 4. 只读探针：历史消息的加载体积（F6）、页面口令是否经接口外泄（U12）
+python3 -I -B deploy/tests/payload_probe.py --label 修复后 --control http://127.0.0.1:42617
+
+# 5. 前端三个脚本（见上一节）；部署之后核对运行中的容器
+bash deploy/tests/markdown_xss_test.sh self-system-control:latest
+bash deploy/tests/deploy_verify.sh
+```
+
+`stability_test.py` 只能在隔离实例上运行（脚本会核对容器标签，并确认它挂载了 CLI 替身、没有挂载 docker.sock）。
+CLI 替身按 Claude Code 的实际做法留后台进程：工具命令在一个单独的新会话里执行，命令返回后后台进程就成了孤儿。
+正式环境里 CLI 经由镜像自带的 python3 启动器拉起（让它成为"收养孤儿的进程"，任务里启动的进程才认得出来、回收得掉）；
+镜像里没有 python3 时退回到直接执行，这时只能回收与 CLI 同会话的进程。
+回收时连同这些进程此刻的下级进程一起处理：任务留下的如果是看护进程（`node --watch`、nodemon 这类工具，子进程没了就再拉起一个），
+它在收尾期间新拉起的子进程不在跟踪记录里，先把它停住再一并结束，才不会留下孤儿进程。
+
+**收尾阶段的中断（TASK-04C-FINAL）**：模型回复完之后任务还有几步收尾（登记页面、重启并验证应用、提交版本、保存回复）。
+这期间点中断不会强行打断正在进行的那一步（已经开始的重启、提交照常做完），界面提示"正在收尾：当前步骤完成后停止"；
+任务在下一个可以停下的位置结束，写入一条说明停在了哪一步的系统消息，不保存回复、不显示完成。
+应用验证没有通过时，任务显示为"完成（应用验证失败）"，回复下面有一条带原因的系统提示。
+
+`task_flow_test.py` 和 `model_test.py` 一样会真实调用模型：临时对话在结束时删除，后台进程只按测试自己的标记清理，
+前后比对应用仓库、临时目录和控制容器的进程列表。`deploy_verify.sh` 把容器里的前端构建产物与
+`deploy/.run/dist-sums-final.txt` 逐文件比对，这份清单取自测试过的镜像；重新构建后要用下面的命令重新生成：
+
+```bash
+docker run --rm --network none --entrypoint sh self-system-control:latest \
+    -c 'cd /app/control/frontend/dist && find . -type f | sort | xargs sha256sum' | cut -c1-16,65- > deploy/.run/dist-sums-final.txt
+```
 加上 `SS_MARKDOWN_SAMPLE=<回复文件>` 可以把 `chat_stream_test.py` 保存的一条真实回复再渲染一遍。
 
 ## Claude Code CLI 版本
