@@ -8,9 +8,13 @@ import { execSync } from 'child_process';
 import { getSupabase } from '../modules/supabase.js';
 import { callClaudeCode, verifyAndFixApp, abortClaude } from '../modules/claude.js';
 import { restartAppProject, getAppStatus, getAppLogs, checkAppServices } from '../modules/process.js';
-import { markFinishing, unmarkFinishing, isFinishing } from '../helpers/task-finishing.js';
+import { markFinishing, unmarkFinishing, isFinishing } from '../helpers/task-events.js';
+import { createTask, cancelTaskForMessage, cancelTasksForConversation, removeTasksForConversation } from '../modules/task-center.js';
+import { resolveModelRuntime, getProfile } from '../modules/model-profiles.js';
+import { sqliteDb } from '../modules/sqlite.js';
 import { commitChanges } from '../modules/git.js';
-import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued, getProcessingList, getQueuedList } from '../modules/websocket.js';
+// TASK-05：实时事件入口改为 helpers/task-events.js —— 函数同名、行为不变，只是顺带通知任务中心（modules/task-center.js）
+import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued, getProcessingList, getQueuedList } from '../helpers/task-events.js';
 import { requestQueue, abortedConversations, addToConversationQueue, removeFromConversationQueue, getConversationQueue, shiftConversationQueue, markConversationProcessing, clearConversationProcessing, isConversationBusy } from '../modules/queue.js';
 import { extractNaturalText, extractResponse, extractFileInfo, extractAndSaveSkill, extractPageInfo, extractAuthInfo, extractStyleInfo, parseRoutePaths } from '../helpers/output-parser.js';
 import { extractStructuredOutput, isLlmConfigured } from '../modules/llm.js';
@@ -40,10 +44,23 @@ router.get('/api/conversations', async (req, res) => {
 router.post('/api/conversations', async (req, res) => {
   try {
     const supabase = getSupabase();
-    const { title } = req.body;
+    const { title, appProjectId, modelProfileId } = req.body || {};
+    // TASK-05：新会话可以直接建在某个项目下、并选定模型配置（不传则与原来完全一样：自由会话，用默认模型）
+    const record = { title: title || '新对话' };
+    if (appProjectId) {
+      if (!isSafeId(appProjectId)) return res.status(400).json({ success: false, error: '非法的项目 ID' });
+      if (!sqliteDb.prepare('SELECT id FROM app_projects WHERE id = ?').get(appProjectId)) return res.status(404).json({ success: false, error: '项目不存在' });
+      record.app_project_id = appProjectId;
+    }
+    if (modelProfileId) {
+      const profile = getProfile(modelProfileId);
+      if (!profile) return res.status(404).json({ success: false, error: '模型配置不存在' });
+      if (!profile.enabled) return res.status(400).json({ success: false, error: `模型配置「${profile.name}」已停用，请先启用或换一份配置` });
+      record.model_profile_id = modelProfileId;
+    }
     const { data, error } = await supabase
       .from('conversations')
-      .insert({ title: title || '新对话' })
+      .insert(record)
       .select()
       .single();
     if (error) throw error;
@@ -76,12 +93,24 @@ router.delete('/api/conversations/:id', async (req, res) => {
     return res.status(400).json({ success: false, error: '非法的对话 ID' });
   }
   try {
+    // 任务中心：这个会话没结束的任务记录如实标成"会话已删除"
+    try { cancelTasksForConversation(req.params.id, '会话已删除'); } catch (e) { console.warn('[TaskCenter]', e.message); }
+    // 这个对话还有任务在执行 / 排队 / 收尾：先按原有的取消流程停掉它。
+    // 否则 CLI 会继续跑一个已经不存在的对话，任务中心里"已取消"的记录也和实际不符
+    if (isConversationBusy(req.params.id) || isFinishing(req.params.id)) {
+      const mock = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; return this; } };
+      try { await cancelConversationTask({ params: { id: req.params.id }, body: {} }, mock); } catch (e) { console.warn('[Conversations] 删除前中断任务失败:', e.message); }
+    }
+
     const supabase = getSupabase();
     const { error } = await supabase
       .from('conversations')
       .delete()
       .eq('id', req.params.id);
     if (error) throw error;
+
+    // 任务中心：会话已经删除，它的任务记录一并删除（不留在任务中心里）
+    try { removeTasksForConversation(req.params.id); } catch (e) { console.warn('[TaskCenter] 删除会话的任务记录失败:', e.message); }
 
     // 清理该对话的临时文件
     const tempDir = pathResolve(__dirname, '../../../app/temp', req.params.id);
@@ -238,11 +267,16 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
         result = await callClaudeCode(effectiveMsg, conversationId, attachments, targetApps, targetSkills, sessionId, targetStyles);
       } catch (callError) {
         // 如果 --resume 失败（会话丢失/损坏），回退到新会话重试。
-        // 用户主动取消不算恢复失败：不重试，也不动已经保存的会话 ID
-        if (sessionId && !callError.aborted) {
+        // 用户主动取消不算恢复失败：不重试，也不动已经保存的会话 ID。
+        // 模型配置不可用（notResumeFailure）也不是恢复失败：不回退，免得把已有上下文清掉
+        if (sessionId && !callError.aborted && !callError.notResumeFailure) {
           console.warn(`[Session] 会话 ${sessionId} 恢复失败，回退到新会话: ${callError.message}`);
           try {
             await supabase.from('conversations').update({ session_id: null }).eq('id', conversationId);
+          } catch {}
+          // 明确告诉用户：原有上下文没有带过来，这次是从新会话开始的（之前的消息仍然保留在对话里）
+          try {
+            await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: '原有会话上下文无法在当前模型上恢复，这次从新会话开始；之前的消息仍然保留在对话里。' });
           } catch {}
           result = await callClaudeCode(effectiveMsg, conversationId, attachments, targetApps, targetSkills, null, targetStyles);
         } else {
@@ -534,6 +568,15 @@ router.post('/api/conversations/:id/messages', async (req, res) => {
   try {
     const supabase = getSupabase();
 
+    // 这次任务要用的模型配置先解析一次（TASK-05）：配置不可用时直接告诉用户，不接收这条消息。
+    // 任务真正开始时还会再解析一次并固定下来，运行中不受之后修改配置的影响
+    let modelRuntime;
+    try {
+      modelRuntime = resolveModelRuntime(conversationId);
+    } catch (e) {
+      return res.status(400).json({ success: false, error: e.message });
+    }
+
     // 保存用户消息
     const msgContent = content ? content.trim() : '';
     const insertData = { conversation_id: conversationId, role: 'user', content: msgContent };
@@ -563,7 +606,19 @@ router.post('/api/conversations/:id/messages', async (req, res) => {
       .eq('id', conversationId);
 
     const requestId = Date.now().toString();
-    res.json({ success: true, data: userMsg, requestId });
+    // 任务中心：记下这条任务（排队中），之后的状态由任务流程里的真实事件写入（modules/task-center.js）
+    try {
+      createTask({ requestId, conversationId, messageId: userMsg.id, source: 'chat', title: msgContent });
+    } catch (e) {
+      console.warn('[TaskCenter] 记录任务失败:', e.message);
+    }
+    res.json({
+      success: true,
+      data: userMsg,
+      requestId,
+      model: { profileId: modelRuntime.profileId, profileName: modelRuntime.profileName, modelName: modelRuntime.model },
+      notice: modelRuntime.fallbackReason || ''
+    });
 
     const messagePayload = {
       conversationId,
@@ -769,13 +824,17 @@ router.get('/api/conversations/:id/queue', (req, res) => {
 });
 
 // 从对话队列中删除排队的消息
-router.delete('/api/conversations/:id/queue/:messageId', async (req, res) => {
+// 从对话队列中删除排队的消息。任务中心的"取消排队中的任务"复用这个处理函数，所以单独命名并导出
+const removeQueuedMessage = async (req, res) => {
   const { id: conversationId, messageId } = req.params;
 
   const removed = removeFromConversationQueue(conversationId, messageId);
   if (!removed) {
     return res.status(404).json({ success: false, error: '消息不在队列中' });
   }
+
+  // 任务中心：对应的任务记录标成"已取消"
+  try { cancelTaskForMessage(messageId); } catch (e) { console.warn('[TaskCenter]', e.message); }
 
   // 删除数据库中的用户消息
   try {
@@ -787,10 +846,12 @@ router.delete('/api/conversations/:id/queue/:messageId', async (req, res) => {
   broadcast({ type: 'message_dequeued', conversationId, messageId });
 
   res.json({ success: true });
-});
+};
 
-// 中断对话任务
-router.post('/api/conversations/:id/cancel', async (req, res) => {
+router.delete('/api/conversations/:id/queue/:messageId', removeQueuedMessage);
+
+// 中断对话任务。任务中心的"取消任务"复用这个处理函数，所以单独命名并导出
+const cancelConversationTask = async (req, res) => {
   const conversationId = req.params.id;
 
   // 0. 先看清这个对话有没有尚未结束的任务（排队等待、正在运行），以及它的模型是否已经执行完、正在收尾
@@ -853,6 +914,9 @@ router.post('/api/conversations/:id/cancel', async (req, res) => {
   broadcast({ type: 'cancelled', conversationId });
 
   res.json({ success: true, wasRunning, interrupted: interrupted || pendingMessages.length > 0 });
-});
+};
 
+router.post('/api/conversations/:id/cancel', cancelConversationTask);
+
+export { cancelConversationTask, removeQueuedMessage };
 export default router;

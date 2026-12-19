@@ -11,6 +11,12 @@ import { initGitRepo } from './modules/git.js';
 import { authMiddleware, hasValidSession, isAuthEnabled } from './modules/auth.js';
 import { initLlmConfig, isLlmConfigured } from './modules/llm.js';
 import { exportProxyMiddleware } from './modules/export.js';
+// TASK-05（DevForge）：数据库扩展与启动恢复
+import { ensureSchema } from './modules/db-extensions.js';
+import { migrateLegacyConfig } from './modules/model-profiles.js';
+import { startTaskCenter } from './modules/task-center.js';
+import { migrateLegacyProtection } from './modules/page-access.js';
+import { recoverPublishRecords } from './modules/publish.js';
 
 // 路由模块
 import authRoutes from './routes/auth.routes.js';
@@ -26,6 +32,13 @@ import canvasRoutes from './routes/canvas.routes.js';
 import exportRoutes from './routes/export.routes.js';
 import shellRoutes, { debugMachines } from './routes/shell.routes.js';
 import cocreateRoutes from './routes/cocreate.routes.js';
+// TASK-05（DevForge）：项目、会话管理、多模型配置、任务中心
+import appProjectsRoutes from './routes/app-projects.routes.js';
+import conversationManagerRoutes from './routes/conversation-manager.routes.js';
+import modelProfilesRoutes from './routes/model-profiles.routes.js';
+import tasksRoutes from './routes/tasks.routes.js';
+import pageAccessRoutes from './routes/page-access.routes.js';
+import publishRoutes from './routes/publish.routes.js';
 import { WebSocketServer as ShellWss, WebSocket } from 'ws';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -115,6 +128,33 @@ app.use(async (req, res, next) => {
 // 导出容器反向代理（必须在 json 解析和 auth 之前，直接转发原始请求）
 app.use(exportProxyMiddleware);
 
+// ==================== TASK-05：数据库扩展与启动恢复 ====================
+// 新表、新字段都是"只增不改"，可重复执行；原有建表与迁移语句仍在 modules/sqlite.js。
+// 扩展失败时不阻止服务启动：新增功能不可用，原有功能照常
+try {
+  ensureSchema();
+} catch (e) {
+  console.error('[DB] TASK-05 结构扩展失败（项目 / 会话管理 / 多模型 / 任务中心暂不可用，原有功能不受影响）:', e.message);
+}
+try {
+  migrateLegacyConfig();
+} catch (e) {
+  console.error('[ModelProfiles] 迁移原有模型配置失败:', e.message);
+}
+try {
+  startTaskCenter();
+} catch (e) {
+  console.error('[TaskCenter] 启动失败:', e.message);
+}
+// 升级前依靠控制台登录保护的应用：先锁住，等用户在控制台设置访问密码或明确关闭保护（只执行一次）
+try {
+  migrateLegacyProtection();
+} catch (e) {
+  console.error('[PageAccess] 升级处理失败:', e.message);
+}
+// 上次运行时没等到结果的发布记录：补判一次（异步，不耽误启动）
+recoverPublishRecords().catch(e => console.error('[Publish] 补判发布记录失败:', e.message));
+
 app.use(express.json({ limit: '2mb' }));
 app.use(authMiddleware);
 
@@ -171,7 +211,13 @@ shellDebugWss.on('connection', (browserWs) => {
 // 挂载所有路由
 app.use(authRoutes);
 app.use(settingsRoutes);
+app.use(appProjectsRoutes);
+app.use(conversationManagerRoutes);
 app.use(conversationsRoutes);
+app.use(modelProfilesRoutes);
+app.use(tasksRoutes);
+app.use(pageAccessRoutes);
+app.use(publishRoutes);
 app.use(pagesRoutes);
 app.use(skillsRoutes);
 app.use(uiStylesRoutes);

@@ -510,7 +510,7 @@ def main():
 
     # ---- 7. 应用（开发模式） ----
     if app is None:
-        for name in ('应用前端（Vite 开发服务）', '应用鉴权', '应用后端直连端口', 'Vite HMR 热更新', '后端 node --watch 重启'):
+        for name in ('应用前端（Vite 开发服务）', '应用访问：不需要控制台密码，控制台账号也不能登录应用', '应用后端直连端口', 'Vite HMR 热更新', '后端 node --watch 重启'):
             t.add(name, None, '未提供 --app，跳过')
     else:
         def app_frontend():
@@ -521,11 +521,23 @@ def main():
         t.check('应用前端（Vite 开发服务）', app_frontend)
 
         def app_auth():
+            # TASK-05 起：打开应用页面不再需要控制台密码；控制台的账号密码在应用这边不是通行证。
+            # 应用自己的登录（APP_AUTH_USERNAME / APP_AUTH_PASSWORD）默认不设置；按应用设置的"页面访问密码"由 /api/page-access/* 执行
             chk = app.get('/api/auth/check', use_cookies=False).json()
-            wrong = app.post('/api/auth/login', {'username': user or 'x', 'password': 'definitely-wrong'}, use_cookies=False)
-            r = app.post('/api/auth/login', {'username': user, 'password': password}, use_cookies=False)
-            return chk.get('authEnabled') is True and wrong.status == 401 and r.status == 200 and 'self_app_session' in app.cookies, 'auth/check=%s；错误密码 %s；正确登录 %s' % (json.dumps(chk), wrong.status, r.status)
-        t.check('应用鉴权', app_auth)
+            page = app.get('/', use_cookies=False)
+            login = app.post('/api/auth/login', {'username': user or 'x', 'password': password or 'x'}, use_cookies=False)
+            api = app.get('/api/app/health', use_cookies=False)
+            gate = app.get('/api/page-access/status?route=/', use_cookies=False)
+            try:
+                gate_json = gate.json()
+            except ValueError:
+                gate_json = {}
+            app.cookies.clear()
+            ok = chk.get('authEnabled') is False and page.status == 200 and login.status == 401 and 'self_app_session' not in app.cookies \
+                and api.status == 200 and gate.status == 200 and gate_json.get('success') is True and gate_json.get('connected') is True and gate_json.get('available') is True
+            return ok, '不登录直接打开首页 %s；auth/check=%s；用控制台账号登录应用 %s（没有签发会话=%s）；应用接口 %s；页面访问密码状态接口 %s %s' % (
+                page.status, json.dumps(chk), login.status, 'self_app_session' not in app.cookies, api.status, gate.status, json.dumps(gate_json, ensure_ascii=False)[:120])
+        t.check('应用访问：不需要控制台密码，控制台账号也不能登录应用', app_auth)
 
         def app_backend():
             h = app.get('/api/app/health', use_cookies=False)
@@ -618,11 +630,20 @@ def main():
             r = prod.get('/', use_cookies=False)
             html = r.body.decode('utf-8', 'replace')
             h = prod.get('/api/app/health', use_cookies=False)
-            unauth = prod.get('/api/pages', use_cookies=False)
+            # TASK-05 起：打开应用页面不再需要控制台密码（原来的判定是"未登录访问接口 401"）。需要挡住访客时按应用设置访问密码，
+            # 这里确认页面访问密码的闸门已接入控制台（/api/page-access/status），以及页面确实是构建后的版本、标题是 DevForge
+            gate = prod.get('/api/page-access/status?route=/', use_cookies=False)
+            try:
+                gate_json = gate.json()
+            except ValueError:
+                gate_json = {}
             assets = re.findall(r'(?:src|href)="(/[^"#]+\.(?:js|css))"', html)[:8]
             bad = [p for p in assets if prod.get(p, use_cookies=False).status != 200]
             built = bool(assets) and '/@vite/client' not in html
-            return r.status == 200 and built and not bad and h.status == 200 and unauth.status == 401, '首页 %s（已构建资源 %d 个，失败 %d）；健康检查 %s；未登录 API %s' % (r.status, len(assets), len(bad), h.status, unauth.status)
+            ok = r.status == 200 and built and not bad and h.status == 200 and '<title>DevForge' in html \
+                and gate.status == 200 and gate_json.get('success') is True and gate_json.get('connected') is True and gate_json.get('available') is True
+            return ok, '首页 %s（已构建资源 %d 个，失败 %d，标题 DevForge=%s）；健康检查 %s；页面访问密码状态接口 %s（connected=%s，available=%s）' % (
+                r.status, len(assets), len(bad), '<title>DevForge' in html, h.status, gate.status, gate_json.get('connected'), gate_json.get('available'))
         t.check('应用生产模式', app_prod)
 
     failed = sum(1 for _, ok, _ in t.rows if ok is False)

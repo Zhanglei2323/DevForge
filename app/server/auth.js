@@ -4,11 +4,14 @@ const sessions = new Map();
 const SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days
 const COOKIE_NAME = 'self_app_session';
 
+// 应用自己的可选账号（TASK-05 起名为 APP_AUTH_USERNAME / APP_AUTH_PASSWORD，默认不设置 = 不需要登录）。
+// 不再读取控制台的 AUTH_USERNAME / AUTH_PASSWORD：打开 DEV / PROD 页面不需要控制台密码。
+// 控制台可以按应用单独设置"页面访问密码"，由 routes/page-access.js 负责
 function getAuthCredentials() {
   const isProd = process.env.NODE_ENV === 'production';
   const prefix = isProd ? 'PROD' : 'DEV';
-  const username = process.env[`${prefix}_AUTH_USERNAME`] || process.env.AUTH_USERNAME;
-  const password = process.env[`${prefix}_AUTH_PASSWORD`] || process.env.AUTH_PASSWORD;
+  const username = process.env[`${prefix}_APP_AUTH_USERNAME`] || process.env.APP_AUTH_USERNAME;
+  const password = process.env[`${prefix}_APP_AUTH_PASSWORD`] || process.env.APP_AUTH_PASSWORD;
   return { username, password };
 }
 

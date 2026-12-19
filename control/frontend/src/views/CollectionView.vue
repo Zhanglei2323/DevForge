@@ -3,8 +3,8 @@
     <!-- Elegant Header -->
     <div class="max-w-7xl mx-auto px-6 pt-5 sm:pt-12 pb-8 flex flex-col sm:flex-row justify-between items-start sm:items-end gap-6">
       <div>
-        <h1 class="text-3xl font-serif font-semibold tracking-tight text-ink-900">交互集合</h1>
-        <p class="text-ink-500 mt-2 font-medium">所有的分身与页面，皆陈列于此。</p>
+        <h1 class="text-3xl font-serif font-semibold tracking-tight text-ink-900">应用与项目</h1>
+        <p class="text-ink-500 mt-2 font-medium">应用按项目归置，开发与生产各自独立。</p>
       </div>
 
       <!-- Status Pills -->
@@ -35,9 +35,9 @@
             <span class="text-xs font-medium text-ink-800">PROD {{ prodLabel }}</span>
           </div>
           <div class="flex gap-0.5 px-1">
-            <button @click="publishToProd" class="h-7 flex items-center gap-1.5 px-3 text-xs font-medium rounded-full transition-colors" :class="prodStatus === 'publishing' ? 'text-amber-600 bg-amber-50 cursor-wait' : 'text-brand-600 hover:bg-brand-50'" :disabled="prodStatus === 'publishing'" title="构建并发布到生产环境">
-              <i class="text-sm" :class="prodStatus === 'publishing' ? 'ph ph-circle-notch animate-spin' : 'ph-bold ph-rocket-launch'"></i>
-              <span>{{ prodStatus === 'publishing' ? '发布中...' : '发布' }}</span>
+            <button @click="publishToProd" class="h-7 flex items-center gap-1.5 px-3 text-xs font-medium rounded-full transition-colors" :class="publishBusy ? 'text-amber-600 bg-amber-50 cursor-wait' : 'text-brand-600 hover:bg-brand-50'" :disabled="publishBusy" title="构建并发布到生产环境（结果会如实显示：成功、构建失败、启动失败或未确认）" data-testid="collection-publish-button">
+              <i class="text-sm" :class="publishBusy ? 'ph ph-circle-notch animate-spin' : 'ph-bold ph-rocket-launch'"></i>
+              <span>{{ publishBusy ? (publishStageLabel) : '发布' }}</span>
             </button>
             <button @click="doProdAction('stop')" class="w-7 h-7 flex items-center justify-center text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors" title="停止生产">
               <i class="ph-fill ph-stop text-sm"></i>
@@ -47,9 +47,67 @@
       </div>
     </div>
 
-    <!-- Page Cards -->
+    <!-- 发布结果：来自发布记录（构建成功 / 构建失败 / 启动失败 / 未确认），不是"重启命令已执行" -->
+    <div v-if="publishBanner" class="max-w-7xl mx-auto px-6 mb-4" data-testid="publish-banner">
+      <div class="flex items-start gap-3 p-4 rounded-2xl border text-sm" :class="publishBanner.box">
+        <i class="text-xl mt-px shrink-0" :class="publishBanner.icon"></i>
+        <div class="flex-1 min-w-0 leading-relaxed">
+          <p class="font-medium" :class="publishBanner.titleClass">{{ publishBanner.title }}</p>
+          <p v-if="publishBanner.text" class="text-xs mt-0.5 break-words opacity-90">{{ publishBanner.text }}</p>
+        </div>
+        <button v-if="publishBanner.recheck" @click="recheckPublish" class="shrink-0 px-3 py-1.5 text-xs font-medium rounded-full bg-paper border border-stone-200 hover:border-stone-300 transition-colors">重新检查</button>
+        <button @click="dismissedPublishId = publishBanner.id" class="shrink-0 w-7 h-7 flex items-center justify-center rounded-full hover:bg-black/5 transition-colors" title="关闭提示">
+          <i class="ph ph-x text-sm"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- 升级后待处理的应用：原先靠控制台登录挡住访客，现在已锁住，等用户设置访问密码或明确关闭保护 -->
+    <div v-if="lockedPages.length" class="max-w-7xl mx-auto px-6 mb-6">
+      <div class="flex flex-col sm:flex-row sm:items-center gap-3 p-4 rounded-2xl bg-amber-50 border border-amber-200" data-testid="legacy-lock-banner">
+        <i class="ph ph-lock-key text-xl text-amber-600 shrink-0"></i>
+        <div class="flex-1 text-sm text-amber-800 leading-relaxed min-w-0">
+          <p class="font-medium">{{ lockedPages.length }} 个应用升级前依靠控制台登录保护，目前已锁住</p>
+          <p class="text-xs mt-0.5 text-amber-700">现在打开应用不再需要控制台密码。请为这些应用设置独立的访问密码，或明确关闭保护（在应用的"更多操作"菜单里）。</p>
+        </div>
+        <div class="flex flex-wrap gap-2 shrink-0">
+          <button v-for="p in lockedPages" :key="p.id" @click="onPageAction('access-password', p)"
+            class="px-3 py-1.5 text-xs font-medium text-amber-800 bg-paper border border-amber-200 rounded-full hover:border-amber-400 transition-colors">
+            处理「{{ p.title }}」
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 项目：一组应用 + 相关对话的逻辑归属（不对应独立的容器或代码仓库） -->
+    <div class="max-w-7xl mx-auto px-6 mb-8" data-testid="projects-section">
+      <div class="flex items-center justify-between mb-3">
+        <div class="flex items-center gap-3">
+          <i class="ph ph-folders text-xl text-brand-500"></i>
+          <h2 class="font-serif text-xl font-semibold text-ink-900">项目</h2>
+          <span class="text-[11px] px-2 py-0.5 bg-stone-100 text-ink-500 rounded-full font-medium">{{ projects.length }}</span>
+        </div>
+        <button @click="openProjectForm(null)" data-testid="new-project"
+          class="h-8 inline-flex items-center gap-1.5 px-3 text-xs font-medium text-brand-600 hover:bg-brand-50 rounded-full transition-colors">
+          <i class="ph ph-plus text-sm"></i>新建项目
+        </button>
+      </div>
+      <div v-if="projects.length" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+        <ProjectCard v-for="pr in projects" :key="pr.id" :project="pr" :projects="projects" :canOpenProd="!!appProdBaseUrl"
+          @edit="openProjectForm" @delete="deleteProject" @remove-app="removeAppFromProject" @add-app="addAppProject = $event"
+          @view-conversations="viewProjectConversations" @new-conversation="newProjectConversation" @page-action="onPageAction" />
+      </div>
+      <p v-else class="text-sm text-ink-400">还没有项目。项目用来把相关的应用（例如一个产品的用户端、管理后台、收银端）和对话归到一起。</p>
+    </div>
+
+    <!-- Page Cards（有项目时这里只显示还没有归入项目的应用） -->
     <div class="max-w-7xl mx-auto px-6">
-      <div v-if="pages.length">
+      <div v-if="standalonePages.length">
+        <div class="flex items-center gap-3 mb-3">
+          <i class="ph ph-cards text-xl text-ink-500"></i>
+          <h2 class="font-serif text-xl font-semibold text-ink-900">{{ projects.length ? '独立应用' : '应用' }}</h2>
+          <span class="text-[11px] px-2 py-0.5 bg-stone-100 text-ink-500 rounded-full font-medium">{{ standalonePages.length }}</span>
+        </div>
         <!-- View toggle -->
         <div class="flex items-center justify-end mb-3">
           <button @click="forceViewMode = forceViewMode === 'compact' ? 'card' : 'compact'"
@@ -61,51 +119,46 @@
 
         <!-- Card View -->
         <div v-if="!isCompact" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          <PageCard v-for="p in pages" :key="p.id" :page="p" :prodAvailable="!!appProdBaseUrl" @open="openPage" @openProd="openProdPage" @delete="deletePage" @preview="previewPage" @cocreate="startCoCreate" @pwaSettings="openPwaSettings" @exportPage="handleExportPage" @shellDebug="openShellDebug" />
+          <PageCard v-for="p in standalonePages" :key="p.id" :page="p" :prodAvailable="!!appProdBaseUrl" :projects="projects" @action="onPageAction" />
         </div>
 
         <!-- Compact List View -->
         <div v-else class="bg-paper border border-stone-200 rounded-2xl overflow-hidden divide-y divide-stone-100">
-          <div v-for="p in pages" :key="p.id"
+          <div v-for="p in standalonePages" :key="p.id"
             @click="previewPage(p)"
             class="flex items-center gap-3 px-4 py-3 hover:bg-surface/60 transition-colors cursor-pointer group">
             <div class="w-2 h-2 rounded-full shrink-0" :class="p.status === 'active' ? 'bg-emerald-500' : p.status === 'building' ? 'bg-brand-500 animate-pulse' : 'bg-stone-300'"></div>
-            <span class="font-medium text-sm text-ink-900 truncate flex-1">{{ p.title }}</span>
-            <span class="text-xs font-mono text-ink-400 bg-surface px-2 py-0.5 rounded border border-stone-100 shrink-0 hidden sm:inline">{{ p.route_path }}</span>
-            <div class="flex gap-0.5 shrink-0">
-              <button @click.stop="startCoCreate(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-violet-500 transition-colors" title="智创会议">
-                <i class="ph ph-users-three text-sm"></i>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="font-medium text-sm text-ink-900 truncate">{{ p.title }}</span>
+                <i v-if="p.accessLocked" class="ph ph-lock-key text-amber-500 text-xs shrink-0" title="升级前依靠控制台登录保护，现已锁住：请设置访问密码或关闭保护"></i>
+                <i v-else-if="p.hasAccessPassword" class="ph ph-key text-brand-500 text-xs shrink-0" title="已设置访问密码"></i>
+              </div>
+              <span class="text-[11px] font-mono text-ink-400 truncate block">{{ p.route_path }}</span>
+            </div>
+            <div class="flex gap-0.5 shrink-0" @click.stop>
+              <button @click="onPageAction('visual-edit', p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-violet-500 transition-colors" title="可视化编辑">
+                <i class="ph ph-cursor-click text-sm"></i>
               </button>
-              <button @click.stop="openPwaSettings(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-brand-500 transition-colors" title="PWA 设置">
-                <i class="ph ph-device-mobile text-sm"></i>
-              </button>
-              <button @click.stop="openShellDebug(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-purple-500 transition-colors" title="Shell 调试">
-                <i class="ph ph-desktop-tower text-sm"></i>
-              </button>
-              <button @click.stop="handleExportPage(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-blue-500 transition-colors" title="导出为独立容器">
-                <i class="ph ph-package text-sm"></i>
-              </button>
-              <button @click.stop="openPage(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-brand-600 transition-colors" title="新窗口打开（开发）">
+              <button @click="openPage(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-brand-600 transition-colors" title="新窗口打开（开发）">
                 <i class="ph ph-arrow-up-right text-sm"></i>
               </button>
-              <button v-if="appProdBaseUrl" @click.stop="openProdPage(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-emerald-600 transition-colors" title="新窗口打开（生产）">
+              <button v-if="appProdBaseUrl" @click="openProdPage(p)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-emerald-600 transition-colors" title="新窗口打开（生产）">
                 <i class="ph ph-rocket-launch text-sm"></i>
               </button>
-              <button @click.stop="deletePage(p.id)" class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-red-500 transition-colors" title="删除">
-                <i class="ph ph-trash text-sm"></i>
-              </button>
+              <PageMenu :page="p" :projects="projects" variant="list" @action="onPageAction" />
             </div>
           </div>
         </div>
       </div>
 
       <!-- Empty State -->
-      <div v-else class="flex flex-col items-center justify-center py-32 text-ink-400 text-center">
+      <div v-else class="flex flex-col items-center justify-center py-24 text-ink-400 text-center">
         <div class="w-20 h-20 bg-stone-100 rounded-full flex items-center justify-center mb-6">
           <i class="ph ph-wind text-4xl text-ink-300"></i>
         </div>
-        <h3 class="font-serif text-xl font-medium text-ink-800 mb-2">此处空空如也</h3>
-        <p class="text-ink-500">前往对话面板，召唤 AI 替你生成新的页面吧。</p>
+        <h3 class="font-serif text-xl font-medium text-ink-800 mb-2">{{ pages.length ? '所有应用都已归入项目' : '还没有应用' }}</h3>
+        <p class="text-ink-500">{{ pages.length ? '在项目卡片里查看和打开它们。' : '前往对话面板，告诉 AI 你想要的应用。' }}</p>
       </div>
     </div>
 
@@ -320,6 +373,40 @@
       </Transition>
     </Teleport>
 
+    <!-- 访问密码（TASK-05：DEV / PROD 独立访问） -->
+    <PageAccessModal :visible="!!accessPageId" :page="accessPage" @close="accessPageId = null" @changed="onAccessChanged" @ask-ai="askAi" />
+
+    <!-- 新建 / 编辑项目 -->
+    <ProjectFormModal ref="projectFormRef" :visible="projectFormVisible" :project="projectFormProject" :saving="projectSaving"
+      @close="projectFormVisible = false" @submit="submitProject" />
+
+    <!-- 把已有的应用加入项目 -->
+    <Teleport to="body">
+      <div v-if="addAppProject" class="fixed inset-0 z-[120] flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-ink-900/20 backdrop-blur-[3px]" @click="addAppProject = null"></div>
+        <div class="relative bg-paper rounded-2xl shadow-float border border-stone-200 w-full max-w-sm animate-fade-in-up" data-testid="add-app-modal">
+          <div class="flex items-center justify-between px-6 pt-5 pb-2">
+            <h3 class="font-serif text-lg font-semibold text-ink-900">添加应用到「{{ addAppProject.name }}」</h3>
+            <button @click="addAppProject = null" class="w-8 h-8 flex items-center justify-center text-ink-400 hover:text-ink-900 hover:bg-stone-100 rounded-full transition-colors">
+              <i class="ph ph-x text-lg"></i>
+            </button>
+          </div>
+          <div class="px-6 pb-6 space-y-2">
+            <div v-if="addAppCandidates.length" class="space-y-1.5 max-h-72 overflow-y-auto">
+              <div v-for="p in addAppCandidates" :key="p.id" class="flex items-center gap-3 px-3 py-2.5 bg-surface border border-stone-100 rounded-xl">
+                <div class="min-w-0 flex-1">
+                  <div class="text-sm font-medium text-ink-800 truncate">{{ p.title }}</div>
+                  <div class="text-[11px] font-mono text-ink-400 truncate">{{ p.route_path }}</div>
+                </div>
+                <button @click="addAppToProject(p)" class="px-3 py-1.5 text-xs font-medium text-brand-600 hover:bg-brand-50 rounded-full transition-colors" data-testid="add-app-button">加入</button>
+              </div>
+            </div>
+            <p v-else class="text-sm text-ink-400 py-6 text-center">没有可以添加的应用：已有应用都已经在项目里了。<br />可以先在对话里让 AI 创建新的应用。</p>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- Export Modal -->
     <ExportModal
       :page="exportModalPage"
@@ -337,6 +424,12 @@ import { useRouter } from 'vue-router'
 import PageCard from '../components/PageCard.vue'
 import FileEditorPanel from '../components/FileEditorPanel.vue'
 import ExportModal from '../components/ExportModal.vue'
+import ProjectCard from '../components/ProjectCard.vue'
+import ProjectFormModal from '../components/ProjectFormModal.vue'
+import PageAccessModal from '../components/PageAccessModal.vue'
+import PageMenu from '../components/PageMenu.vue'
+import { useProjects } from '../composables/useProjects'
+import { usePublish, publishStatusLabel, formatDuration } from '../composables/usePublish'
 
 const router = useRouter()
 const API = ''
@@ -350,9 +443,13 @@ const forceViewMode = ref(null) // null = auto, 'card' | 'compact'
 let timer = null
 
 const COMPACT_THRESHOLD = 6
+// 项目（TASK-05）：应用可以归入项目；有项目时主列表只显示还没有归入项目的应用
+const { projects, fetchProjects, createProject, updateProject, deleteProject: deleteProjectApi, addApp, removeApp } = useProjects()
+const standalonePages = computed(() => (projects.value.length ? pages.value.filter(p => !p.app_project_id) : pages.value))
+
 const isCompact = computed(() => {
   if (forceViewMode.value) return forceViewMode.value === 'compact'
-  return pages.value.length > COMPACT_THRESHOLD
+  return standalonePages.value.length > COMPACT_THRESHOLD
 })
 
 const statusDotClass = computed(() => {
@@ -408,6 +505,29 @@ async function fetchPages() {
   } catch {}
 }
 
+// ---- 页面访问密码（TASK-05）----
+// 升级前依靠控制台登录保护的应用已锁住：这里列出它们，等用户设置访问密码或明确关闭保护
+const accessConfig = ref({ internalTokenConfigured: true, lockedPages: [] })
+const lockedPages = computed(() => accessConfig.value.lockedPages.map(l => pages.value.find(p => p.id === l.id)).filter(Boolean))
+// 弹窗里只记应用 ID，状态每次从最新的页面记录里取：设置完密码后"已锁住"的说明才会变成"已设置访问密码"
+const accessPageId = ref(null)
+const accessPage = computed(() => pages.value.find(p => p.id === accessPageId.value) || null)
+
+async function fetchAccessConfig() {
+  try {
+    const r = await fetch(`${API}/api/page-access/config`)
+    const d = await r.json()
+    accessConfig.value = d.success && d.data && !Array.isArray(d.data)
+      ? { internalTokenConfigured: true, lockedPages: [], ...d.data }
+      : { internalTokenConfigured: true, lockedPages: [] }
+  } catch {}
+}
+function onAccessChanged() {
+  // 密码变更后，受保护的路由清单由应用容器在几秒内同步；这里只刷新页面记录上的标记
+  fetchPages()
+  fetchAccessConfig()
+}
+
 async function fetchStatus() {
   try {
     const r = await fetch(`${API}/api/app/status`)
@@ -437,19 +557,50 @@ async function doProdAction(action) {
   setTimeout(fetchProdStatus, 2000)
 }
 
-async function publishToProd() {
-  if (prodStatus.value === 'publishing') return
-  if (!confirm('确认发布到生产环境？将重新构建前端并重启生产容器。')) return
-  prodStatus.value = 'publishing'
-  try {
-    await fetch(`${API}/api/app-prod/restart`, { method: 'POST' })
-    // API 返回说明 docker restart 已完成，直接刷新状态
-    prodStatus.value = 'stopped'
-    fetchProdStatus()
-  } catch {
-    prodStatus.value = 'stopped'
+// ---- 发布（TASK-05：版本与发布）----
+// "发布"要重新构建前端，通常一分钟左右。原来的做法是重启命令一返回就当作发布完成；现在结果来自发布记录
+// （modules/publish.js 按生产容器的日志判定：发布成功 / 构建失败 / 启动失败 / 结果未确认），这里如实显示
+const publish = usePublish()
+const { busy: publishBusy, latest: publishLatest, lastFinished: publishLastFinished, error: publishError, starting: publishStarting } = publish
+const dismissedPublishId = ref('')
+publish.setActive(true)
+
+const publishStageLabel = computed(() => (publishStarting.value ? '发起中...' : '构建中...'))
+
+// 结束提示：本次使用期间刚结束的那一次一定显示；页面刷新后 15 分钟内结束的也显示（刷新会丢失"刚结束"这一事件）
+const publishBanner = computed(() => {
+  const r = publishLatest.value
+  if (!r || !r.final || dismissedPublishId.value === r.id) return null
+  const justFinished = publishLastFinished.value && publishLastFinished.value.id === r.id
+  const age = r.finishedAt ? Date.now() - new Date(r.finishedAt).getTime() : Infinity
+  if (!justFinished && !(age >= 0 && age < 15 * 60 * 1000)) return null
+  const duration = typeof r.durationMs === 'number' ? `（用时 ${formatDuration(r.durationMs)}）` : ''
+  const tone = r.status === 'success'
+    ? { box: 'bg-emerald-50 border-emerald-200 text-emerald-800', icon: 'ph-fill ph-check-circle text-emerald-500', titleClass: '' }
+    : { box: 'bg-red-50 border-red-200 text-red-700', icon: 'ph-fill ph-warning text-red-500', titleClass: '' }
+  return {
+    id: r.id,
+    ...tone,
+    title: r.status === 'success' ? `已发布到生产环境${duration}` : `${publishStatusLabel(r)}${duration}`,
+    text: [r.reason, r.detail, r.dirtyLabel].filter(Boolean).join(' '),
+    recheck: r.status === 'timeout' || r.status === 'unknown'
   }
+})
+
+async function publishToProd() {
+  if (publishBusy.value) return
+  if (!confirm('确认发布到生产环境？将重新构建前端并重启生产容器，通常一分钟左右。')) return
+  await publish.start({ endpoint: '/api/app-prod/restart' })
+  if (publishError.value) alert(publishError.value)
+  fetchProdStatus()
 }
+async function recheckPublish() {
+  await publish.recheck(publishLatest.value?.id)
+  if (publishError.value) alert(publishError.value)
+  fetchProdStatus()
+}
+// 一次发布结束：生产容器的运行状态和页面列表可能变了
+publish.onFinished(() => { fetchProdStatus(); fetchPages() })
 
 function openPage(p) {
   window.open(`${appBaseUrl.value}${p.route_path}`, '_blank')
@@ -479,6 +630,145 @@ async function deletePage(id) {
 
 function startCoCreate(page) {
   router.push({ path: '/cocreate', query: { pageId: page.id } })
+}
+
+// ---- 项目操作 ----
+const projectFormVisible = ref(false)
+const projectFormProject = ref(null)
+const projectSaving = ref(false)
+const projectFormRef = ref(null)
+const addAppProject = ref(null)
+// "新建项目并加入这个应用"：新建成功后把它加进去
+let pendingAppForProject = null
+const addAppCandidates = computed(() => pages.value.filter(p => !p.app_project_id))
+
+function openProjectForm(project) {
+  projectFormProject.value = project || null
+  projectFormVisible.value = true
+}
+async function submitProject(payload) {
+  projectSaving.value = true
+  try {
+    const created = projectFormProject.value ? await updateProject(projectFormProject.value.id, payload) : await createProject(payload)
+    projectFormVisible.value = false
+    if (!projectFormProject.value && pendingAppForProject && created) {
+      await addApp(created.id, pendingAppForProject.id)
+      pendingAppForProject = null
+      fetchPages()
+    }
+  } catch (e) {
+    projectFormRef.value?.showError?.(e.message || '保存失败')
+  } finally {
+    projectSaving.value = false
+  }
+}
+async function deleteProject(project) {
+  if (!confirm(`删除项目「${project.name}」？\n\n只会解除应用和对话的归属，不会删除任何应用、对话或代码。`)) return
+  try {
+    await deleteProjectApi(project.id)
+    fetchPages()
+  } catch (e) {
+    alert(e.message || '删除失败')
+  }
+}
+async function removeAppFromProject(project, app) {
+  try {
+    await removeApp(project.id, app.id)
+    fetchPages()
+  } catch (e) {
+    alert(e.message || '操作失败')
+  }
+}
+async function addAppToProject(page) {
+  try {
+    await addApp(addAppProject.value.id, page.id)
+    fetchPages()
+  } catch (e) {
+    alert(e.message || '添加失败')
+  }
+}
+
+// ---- 在项目下开始对话 / 查看项目的对话 ----
+async function startConversation({ title, appProjectId, modelProfileId }) {
+  const r = await fetch(`${API}/api/conversations`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title, appProjectId, modelProfileId })
+  })
+  const d = await r.json()
+  if (!d.success) throw new Error(d.error || '创建对话失败')
+  return d.data
+}
+function openConversation(id) {
+  localStorage.setItem('activeConvId', id)
+  router.push('/chat')
+  // 对话页如果已经挂载，用它监听的事件切换过去
+  window.dispatchEvent(new CustomEvent('switch-conversation', { detail: { id } }))
+}
+async function newProjectConversation(project) {
+  try {
+    const conv = await startConversation({ title: '新对话', appProjectId: project.id })
+    openConversation(conv.id)
+  } catch (e) {
+    alert(e.message || '创建对话失败')
+  }
+}
+function viewProjectConversations(project) {
+  router.push({ path: '/chat', query: { project: project.id } })
+}
+
+// ---- 让 AI 处理这个应用：发起一个普通的对话任务 ----
+async function askAi(page, mode) {
+  // 这两个入口会让 AI 改动应用代码（"移除"会让应用的页面不再要求登录）：点一下就发起任务太容易误操作，先确认
+  const tip = mode === 'remove'
+    ? `将由 AI 修改应用「${page.title}」的代码，移除页面里的登录：之后打开这个应用的页面会直接显示主内容，不再需要登录（需要挡住访客的话，可以在这里设置访问密码）。\n\n确定继续吗？`
+    : `将由 AI 修改应用「${page.title}」的代码，把登录的账号校验从前端代码挪到后端。\n\n确定继续吗？`
+  if (!window.confirm(tip)) return
+  const targetApps = [{ id: page.id, title: page.title, route_path: page.route_path }]
+  const content = mode === 'remove'
+    ? `请移除应用「${page.title}」（路由 ${page.route_path}）页面里的登录遮罩和登录要求：打开页面直接显示主内容。页面里其他功能保持不变。完成后简要说明改了哪些文件。`
+    : `请调整应用「${page.title}」（路由 ${page.route_path}）的登录功能：保留登录，但把写在前端代码里的固定账号密码改为后端校验（接口放在 app/server 下，登录状态用 HttpOnly Cookie 保存）。页面里其他功能保持不变。完成后简要说明改了哪些文件。`
+  try {
+    const conv = await startConversation({ title: `${mode === 'remove' ? '移除' : '调整'}登录 · ${page.title}`.slice(0, 30), appProjectId: page.app_project_id || undefined })
+    const r = await fetch(`${API}/api/conversations/${conv.id}/messages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, targetApps })
+    })
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || d.success === false) throw new Error(d.error || '任务没有被接收')
+    openConversation(conv.id)
+  } catch (e) {
+    alert(e.message || '发起任务失败')
+  }
+}
+
+// ---- 应用的操作（卡片、列表、项目卡片共用） ----
+async function movePage(page, projectId) {
+  try {
+    const current = (projects.value || []).find(p => p.id === page.app_project_id)
+    if (current && current.id !== projectId) await removeApp(current.id, page.id)
+    if (projectId) await addApp(projectId, page.id)
+    fetchPages()
+  } catch (e) {
+    alert(e.message || '移动失败')
+  }
+}
+function onPageAction(action, page, payload) {
+  switch (action) {
+    case 'preview': previewPage(page); break
+    case 'open': openPage(page); break
+    case 'openProd': openProdPage(page); break
+    case 'visual-edit': router.push({ path: '/visual-edit', query: { pageId: page.id } }); break
+    case 'access-password': accessPageId.value = page.id; break
+    case 'set-project': movePage(page, payload); break
+    case 'create-project-with-app': pendingAppForProject = page; openProjectForm(null); break
+    case 'ask-ai': askAi(page, payload); break
+    case 'tasks': router.push({ path: '/tasks', query: page.app_project_id ? { projectId: page.app_project_id } : {} }); break
+    case 'cocreate': startCoCreate(page); break
+    case 'pwaSettings': openPwaSettings(page); break
+    case 'shellDebug': openShellDebug(page); break
+    case 'exportPage': handleExportPage(page); break
+    case 'delete': deletePage(page.id); break
+  }
 }
 
 // ---- Preview Drawer ----
@@ -717,10 +1007,13 @@ async function removePwaIcon() {
 
 onMounted(async () => {
   await fetchConfig()
-  fetchPages(); fetchStatus(); fetchProdStatus(); fetchExports()
-  timer = setInterval(() => { fetchPages(); fetchStatus(); fetchProdStatus(); fetchExports() }, 10000)
+  fetchPages(); fetchStatus(); fetchProdStatus(); fetchExports(); fetchProjects(); fetchAccessConfig()
+  timer = setInterval(() => { fetchPages(); fetchStatus(); fetchProdStatus(); fetchExports(); fetchProjects() }, 10000)
 })
-onUnmounted(() => { if (timer) clearInterval(timer) })
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
+  publish.setActive(false)
+})
 </script>
 
 <style scoped>

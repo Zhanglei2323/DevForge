@@ -5,9 +5,9 @@ const router = express.Router();
 const CONTROL_BACKEND = process.env.CONTROL_BACKEND_URL || 'http://localhost:3000';
 
 const DEFAULT_MANIFEST = {
-  name: 'Digital Avatar',
-  short_name: 'Avatar',
-  description: '我的数字分身',
+  name: 'DevForge',
+  short_name: 'DevForge',
+  description: 'DevForge 构建的应用',
   theme_color: '#667eea',
   background_color: '#f7f8fc',
   display: 'standalone',
@@ -38,7 +38,7 @@ router.get('/api/pwa/manifest.json', async (req, res) => {
       return res.json(DEFAULT_MANIFEST);
     }
 
-    const name = page.pwa_name || page.title || 'Digital Avatar';
+    const name = page.pwa_name || page.title || 'DevForge';
     const themeColor = page.pwa_theme_color || '#667eea';
     const iconSrc = page.pwa_icon || '/pwa-192x192.png';
 

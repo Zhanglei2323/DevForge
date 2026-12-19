@@ -32,7 +32,7 @@
 
           <!-- Right Content -->
           <div class="flex-1 overflow-y-auto px-6 py-5">
-            <ClaudeConfigSection v-if="activeSection === 'claude'" :visible="visible" />
+            <ModelProfilesSection v-if="activeSection === 'claude'" :visible="visible" />
             <LlmConfigSection v-if="activeSection === 'llm'" :visible="visible" />
             <ExportDomainSection v-if="activeSection === 'export-domain'" :visible="visible" />
             <StyleGenConfigSection v-if="activeSection === 'stylegen'" :visible="visible" />
@@ -59,7 +59,7 @@
               <i class="ph ph-caret-right text-xs text-ink-400 transition-transform duration-200" :class="{ 'rotate-90': expandedSection === s.key }"></i>
             </button>
             <div v-show="expandedSection === s.key" class="px-5 pb-4">
-              <ClaudeConfigSection v-if="s.key === 'claude'" :visible="visible" />
+              <ModelProfilesSection v-if="s.key === 'claude'" :visible="visible" />
               <LlmConfigSection v-if="s.key === 'llm'" :visible="visible" />
               <ExportDomainSection v-if="s.key === 'export-domain'" :visible="visible" />
               <StyleGenConfigSection v-if="s.key === 'stylegen'" :visible="visible" />
@@ -79,7 +79,7 @@
 
 <script setup>
 import { ref } from 'vue'
-import ClaudeConfigSection from './settings/ClaudeConfigSection.vue'
+import ModelProfilesSection from './ModelProfilesSection.vue'
 import LlmConfigSection from './settings/LlmConfigSection.vue'
 import ExportDomainSection from './settings/ExportDomainSection.vue'
 import StyleGenConfigSection from './settings/StyleGenConfigSection.vue'
@@ -94,7 +94,7 @@ const props = defineProps({ visible: Boolean })
 const emit = defineEmits(['close'])
 
 const sections = [
-  { key: 'claude', label: 'Claude Code', icon: 'ph ph-robot' },
+  { key: 'claude', label: '模型配置', icon: 'ph ph-cpu' },
   { key: 'llm', label: '二次结构化', icon: 'ph ph-arrows-split' },
   { key: 'export-domain', label: '导出泛域名', icon: 'ph ph-globe-simple' },
   { key: 'stylegen', label: 'UI 风格生成', icon: 'ph ph-paint-brush' },
@@ -103,7 +103,7 @@ const sections = [
   { key: 'whisper', label: '语音输入', icon: 'ph ph-microphone' },
   { key: 'skills', label: 'Skills', icon: 'ph ph-puzzle-piece' },
   { key: 'git-remote', label: 'Git 远程仓库', icon: 'ph ph-cloud-arrow-up' },
-  { key: 'git-version', label: 'Git 版本管理', icon: 'ph ph-git-branch' },
+  { key: 'git-version', label: '版本与发布', icon: 'ph ph-git-branch' },
 ]
 
 const activeSection = ref('claude')

@@ -67,7 +67,9 @@ export function authMiddleware(req, res, next) {
   // 注意：/api/shell/debug/*（调试机的注册、心跳、列表与中继脚本）不在此列，必须登录后才能访问 ——
   // 否则未登录的任何人都能把任意地址登记为"调试机"，再让控制容器主动去连接它。
   // /api/shell/config 只返回访问地址，桌面端与移动端壳的登录页在登录前就要读取它，保持公开。
-  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config') {
+  // /api/app-access/* 是应用容器用的内部接口（TASK-05 页面访问密码）：不要求控制台登录，但必须带内部令牌 ——
+  // 令牌校验在 routes/page-access.routes.js 里做，没有令牌或令牌不对一律 401
+  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config' || req.path.startsWith('/api/app-access/')) {
     return next();
   }
 

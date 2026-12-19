@@ -1,0 +1,29 @@
+# 独立交付包（预研原型）。用法见同目录的 DEPLOY.md
+#
+#   cp .env.example .env        # 按需修改端口、是否启用应用自己的登录
+#   docker compose up -d --build
+#
+services:
+  app:
+    image: ${IMAGE_NAME:-standalone-app}:${IMAGE_TAG:-latest}
+    build: .
+    container_name: ${COMPOSE_PROJECT_NAME:-standalone}-app
+    restart: unless-stopped
+    ports:
+      # 默认只绑定本机回环地址，对外请用 Nginx 等反向代理（HTTPS 在那一层终止）
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:3001"
+    environment:
+      # 应用自己的登录（可选）。不设置 = 任何人都能直接打开；平台按应用设置的"页面访问密码"不随导出带走
+      APP_AUTH_USERNAME: ${APP_AUTH_USERNAME:-}
+      APP_AUTH_PASSWORD: ${APP_AUTH_PASSWORD:-}
+    volumes:
+      - app-data:/app/server/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3001/api/app/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  app-data:

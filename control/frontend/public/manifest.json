@@ -1,7 +1,7 @@
 {
-  "name": "数字分身控制台",
-  "short_name": "分身控制",
-  "description": "数字渐进式分身平台 - 控制面板",
+  "name": "DevForge",
+  "short_name": "DevForge",
+  "description": "DevForge 控制台",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

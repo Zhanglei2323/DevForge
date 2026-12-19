@@ -1,7 +1,7 @@
 <template>
   <div class="home">
-    <h1>Digital Avatar</h1>
-    <p class="sub">数字渐进式分身 · 交互中心</p>
+    <h1>DevForge</h1>
+    <p class="sub">DevForge · 应用入口</p>
 
     <div v-if="pages.length" class="page-list">
       <router-link v-for="p in pages" :key="p.id" :to="p.route_path" class="page-item">

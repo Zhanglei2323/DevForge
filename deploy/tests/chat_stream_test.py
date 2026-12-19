@@ -196,10 +196,18 @@ def main():
     def no_traces():
         after = snapshot()
         same_repo, same_commits, same_temp, same_procs = (after[0] == before[0], after[1] == before[1], after[2] == before[2], after[3] == before[3])
+        # 任务收尾时的短命子进程（提交版本用的 git、进程回收用的 ps 等）这时可能还没退出：隔 3 秒再看一次，还在的才算残留
+        extra = [line for line in after[3] if line not in before[3]]
+        if not same_procs:
+            time.sleep(3)
+            after = snapshot()
+            same_procs = after[3] == before[3]
+            extra = [line for line in after[3] if line not in before[3]]
         n = len(c.get('/api/conversations').json().get('data') or [])
         return same_repo and same_commits and same_temp and same_procs, (
-            '应用仓库工作区未变=%s；内部提交数未变=%s（%s 条）；应用临时目录未变=%s（%d 项）；控制容器进程未变=%s（%d 个）；临时对话已删除（会话数 %d）；回复已存 %s' % (
-                same_repo, same_commits, before[1], same_temp, len(before[2]), same_procs, len(before[3]), n, os.path.basename(sample)))
+            '应用仓库工作区未变=%s；内部提交数未变=%s（%s 条）；应用临时目录未变=%s（%d 项）；控制容器进程未变=%s（%d 个%s）；临时对话已删除（会话数 %d）；回复已存 %s' % (
+                same_repo, same_commits, before[1], same_temp, len(before[2]), same_procs, len(before[3]),
+                ('，多出：' + '；'.join(line.split(None, 1)[-1][:70] for line in extra)) if extra else '', n, os.path.basename(sample)))
 
     check('收尾/没有留下改动', no_traces)
 

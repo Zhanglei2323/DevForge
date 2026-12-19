@@ -13,6 +13,12 @@
 # （两个任务同时运行、各用各的剧本时需要这样）。
 # 每次调用会在 /tmp/ss-fake/calls.log 里追加一行（剧本、是否带 --resume），用来核对会话恢复。
 #
+# TASK-05 追加：
+#   控制服务给每次任务传 --settings <临时配置文件>（多模型配置：每个任务用自己的模型和密钥）。替身只从里面读出
+#   模型名（不读密钥），也记进 calls.log 那一行的 model= 字段；没带 --settings 的调用记为 model=global。
+#   连接测试（提示词固定是 "Reply with exactly: OK"）按 /tmp/ss-fake/cli-mode 给出结果：
+#     ok（默认）| authfail（密钥无效）| modelfail（模型不存在）| hang（一直不返回）
+#
 # 文件故意不以 "#!" 开头：控制服务据此判定"不是脚本文件"，走与正式环境相同的直接执行方式
 # （二进制无法直接执行时，启动器会自动改用 /bin/sh 运行本文件）。
 CTL=/tmp/ss-fake
@@ -20,17 +26,45 @@ TAG=$(cat "$CTL/tag" 2>/dev/null || echo notag)
 SID="fake-session-$$"
 RESUME="none"
 PROMPT=""
+SETTINGS=""
 RTAG=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "--resume" ]; then SID="$a"; RESUME="$a"; fi
   if [ "$prev" = "-p" ]; then PROMPT="$a"; fi
+  if [ "$prev" = "--settings" ]; then SETTINGS="$a"; fi
   prev="$a"
 done
 
 case " $* " in
   *" --version "*) echo "2.1.350 (fake Claude Code)"; exit 0;;    # 可用性检查，不记入调用日志
 esac
+
+# 这次调用拿到的模型名：只从 --settings 文件里取 ANTHROPIC_MODEL，不读密钥
+fake_model() {
+  [ -n "$SETTINGS" ] || { echo global; return; }
+  M=$(sed -n 's/.*"ANTHROPIC_MODEL"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SETTINGS" 2>/dev/null | head -1)
+  echo "${M:-global}"
+}
+
+# 连接测试（TASK-05）：真实的 CLI 在 --output-format json 下只输出一行结果对象，这里照同样的形式给出
+if [ "$PROMPT" = "Reply with exactly: OK" ]; then
+  CMODE=$(cat "$CTL/cli-mode" 2>/dev/null || echo ok)
+  echo "$(date +%s).$$ mode=cli-$CMODE resume=none bg=0 model=$(fake_model)" >> "$CTL/calls.log"
+  case "$CMODE" in
+    authfail)
+      printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"API Error: 401 {\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"authentication_error\\\",\\\"message\\\":\\\"invalid x-api-key\\\"}}\",\"session_id\":\"$SID\"}"
+      ;;
+    modelfail)
+      echo "API Error: 404 模型不存在 (The model does not exist or you do not have access to it)" >&2
+      exit 1
+      ;;
+    hang) sleep 600 >/dev/null 2>&1 ;;
+    *) printf '%s\n' "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"OK\",\"session_id\":\"$SID\"}" ;;
+  esac
+  exit 0
+fi
+
 # 这次调用的名字：用户消息里写了 TAG:<标记> 就用它，否则用控制文件里的标记。
 # 名字决定后台进程的进程名；存在 mode-<名字> 时剧本也按名字取
 PFILE=$(printf '%s' "$PROMPT" | sed -n 's/.*absolute path "\([^"]*\)".*/\1/p')
@@ -41,7 +75,7 @@ MODE=$(cat "$CTL/mode" 2>/dev/null || echo ok)
 [ -f "$CTL/mode-$NAME" ] && MODE=$(cat "$CTL/mode-$NAME")
 BG=0
 case "$MODE" in bg|bg-hang|bg-late|bg-watch|crash) BG=1;; esac
-echo "$(date +%s).$$ mode=$MODE resume=$RESUME bg=$BG" >> "$CTL/calls.log"
+echo "$(date +%s).$$ mode=$MODE resume=$RESUME bg=$BG model=$(fake_model)" >> "$CTL/calls.log"
 
 # 自动修复调用（提示词里有"应用项目启动失败"）：直接报告修复完成
 if [ -n "$PFILE" ] && head -c 400 "$PFILE" 2>/dev/null | grep -q "应用项目启动失败"; then

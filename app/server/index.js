@@ -4,11 +4,16 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { authMiddleware, createSession, destroySession, isAuthEnabled, validateSession, COOKIE_NAME, SESSION_MAX_AGE } from './auth.js';
+import pageAccessRoutes from './routes/page-access.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+
+// 经过反向代理（Nginx 等）访问时，req.secure / req.ip 取自转发头：HTTPS 部署下登录 Cookie 才会带上 Secure 属性。
+// 默认只信任本机和内网地址发来的转发头；可用环境变量 TRUST_PROXY 调整（TASK-05）
+app.set('trust proxy', process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal');
 
 app.use(cors());
 app.use(express.json());
@@ -65,6 +70,10 @@ app.get('/api/app/health', (req, res) => {
 import pwaRoutes from './routes/pwa.js';
 app.use(pwaRoutes);
 // --- APP ROUTES END ---
+
+// 平台页面访问密码（TASK-05）：受保护的路由在没有有效凭证时不返回页面，而是返回输入访问密码的页面。
+// 必须排在下方的静态文件服务之前；应用自己的接口（/api/…）不受影响
+app.use(pageAccessRoutes);
 
 // ==================== 生产模式：静态文件服务 ====================
 if (process.env.NODE_ENV === 'production') {

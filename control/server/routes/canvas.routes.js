@@ -8,9 +8,11 @@ import { getSupabase } from '../modules/supabase.js';
 import { callClaudeCode, verifyAndFixApp } from '../modules/claude.js';
 import { restartAppProject, getAppStatus, getAppLogs, checkAppServices } from '../modules/process.js';
 import { commitChanges } from '../modules/git.js';
-import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued } from '../modules/websocket.js';
+// TASK-05：实时事件入口改为 helpers/task-events.js —— 函数同名、行为不变，只是顺带通知任务中心（modules/task-center.js）
+import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued } from '../helpers/task-events.js';
 import { requestQueue, abortedConversations } from '../modules/queue.js';
-import { markFinishing, unmarkFinishing } from '../helpers/task-finishing.js';
+import { markFinishing, unmarkFinishing } from '../helpers/task-events.js';
+import { createTask } from '../modules/task-center.js';
 import { extractNaturalText, extractResponse, extractFileInfo, extractAndSaveSkill, extractPageInfo, extractAuthInfo, parseRoutePaths } from '../helpers/output-parser.js';
 import { extractStructuredOutput, isLlmConfigured } from '../modules/llm.js';
 import { collectAllFiles, scanNewFiles, mergeFileAttachments, rescueMisplacedFiles, verifyAppAfterChange, extractSkillsFromTemp } from '../helpers/file-utils.js';
@@ -523,6 +525,13 @@ router.post('/api/projects/:id/request', async (req, res) => {
 
     // 7. 异步入队执行 Claude Code
     const requestId = Date.now().toString();
+    // 任务中心：记下这条任务（排队中），之后的状态由任务流程里的真实事件写入（modules/task-center.js）
+    try {
+      const requestText = typeof requestContent === 'string' ? requestContent : (requestContent?.text || requestContent?.requirement || '');
+      createTask({ requestId, conversationId, source: 'canvas', title: `画板：${requestText}` });
+    } catch (e) {
+      console.warn('[TaskCenter] 记录画布任务失败:', e.message);
+    }
 
     if (requestQueue.size > 0 || requestQueue.pending > 0) {
       markQueued(conversationId);
@@ -588,6 +597,10 @@ router.post('/api/projects/:id/request', async (req, res) => {
           if (sessionId && !callError.aborted) {
             console.warn(`[Canvas Session] 会话恢复失败，回退到新会话: ${callError.message}`);
             try { await supabase.from('conversations').update({ session_id: null }).eq('id', conversationId); } catch {}
+            // 明确告诉用户：原有上下文没有带过来，这次是从新会话开始的（与对话页一致）
+            try {
+              await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: '原有会话上下文无法在当前模型上恢复，这次从新会话开始；之前的消息仍然保留在对话里。' });
+            } catch {}
             result = await callClaudeCode(contextString, conversationId, attachments, [], [], null);
           } else {
             throw callError;

@@ -1,6 +1,7 @@
 import express from 'express';
 import { startAppProject, stopAppProject, restartAppProject, getAppStatus, getAppLogs, getControlLogs, startAppProd, stopAppProd, restartAppProd, getAppProdStatus, getAppProdLogs } from '../modules/process.js';
 import { broadcast } from '../modules/websocket.js';
+import { startPublish } from '../modules/publish.js';
 
 const router = express.Router();
 
@@ -99,11 +100,22 @@ router.post('/api/app-prod/stop', async (req, res) => {
   }
 });
 
+// 发布到生产环境。TASK-05 起：这次发布会登记一条记录并在后台跟踪真实的构建 / 启动结果（modules/publish.js），
+// 接口本身仍然在容器重启后立刻返回，响应里多一个 publishId，界面用它查询 /api/publish/status 得到真实结果
 router.post('/api/app-prod/restart', async (req, res) => {
   try {
     broadcast({ type: 'status', message: '正在重启生产容器（重新构建）...' });
-    const result = await restartAppProd();
-    broadcast({ type: 'status', message: '生产容器已重启', appProdStatus: 'running' });
+    let result;
+    try {
+      const record = await startPublish({ trigger: 'console' });
+      result = { success: true, ...(record ? { publishId: record.id, publishStatus: record.status } : {}) };
+    } catch (publishError) {
+      // 已有发布在进行：如实告诉调用方，不重复重启
+      if (publishError.status === 409) return res.status(409).json({ success: false, error: publishError.message });
+      // 重启生产容器失败：与原来一样按失败处理（发布记录里已标成"启动失败"）
+      throw publishError;
+    }
+    broadcast({ type: 'status', message: '生产容器已重启，正在构建前端...', appProdStatus: 'running' });
     res.json(result);
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

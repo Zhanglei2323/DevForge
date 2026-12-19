@@ -54,13 +54,17 @@ ssh -N -L 8080:127.0.0.1:8080 -L 8081:127.0.0.1:8081 -L 8082:127.0.0.1:8082 <用
 ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:53780 <用户>@<服务器>
 ```
 
-VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型与 API Key 不在 `.env` 中配置：保持原始设计，由网页「设置 → Claude Code」管理，写入 SQLite 与持久化卷。
+VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型与 API Key 不在 `.env` 中配置：保持原始设计，由网页「设置 → 模型配置」管理（TASK-05 起支持多份配置，原来的配置自动迁移为"默认配置"），写入 SQLite 与持久化卷。
+
+从 TASK-05 起，**打开应用的 DEV / PROD 页面不再需要控制台密码**（控制台仍然必须登录）。需要挡住访客时，在控制台给应用单独设置"访问密码"；见下面「TASK-05（DevForge）」一节。
 
 ## `.env` 中的安全相关变量
 
 | 变量 | 说明 |
 |---|---|
-| `AUTH_USERNAME` / `AUTH_PASSWORD` | 登录鉴权。任一为空则整个系统不鉴权，`03-up.sh` 会拒绝启动 |
+| `AUTH_USERNAME` / `AUTH_PASSWORD` | **控制台**登录鉴权（TASK-05 起不再用于应用页面）。任一为空则控制台不鉴权，`03-up.sh` 会拒绝启动 |
+| `INTERNAL_API_TOKEN` | 内部令牌（TASK-05）：应用容器向控制端查询"页面访问密码"时使用，三个容器共用同一个随机值（`openssl rand -hex 32`）。留空时"访问密码"功能不生效，应用页面照常可以直接打开 |
+| `APP_AUTH_USERNAME` / `APP_AUTH_PASSWORD` | 可选的**应用级登录**（TASK-05）：设置后打开任何应用页面前要先登录。默认留空 = 不需要登录 |
 | `BIND_HOST` | 宿主机监听地址。经 Nginx 或 SSH 端口转发访问时设为 `127.0.0.1`（默认 `0.0.0.0`） |
 | `GIT_AUTO_PUSH` / `GIT_REMOTE_URL` | 应用代码内部仓库的自动推送。建议 `false` 且不填远程地址 |
 | `NGINX_CONTROL_PORT` / `NGINX_APP_DEV_PORT` / `NGINX_APP_PROD_PORT` | 反向代理监听端口，默认 8080 / 8081 / 8082 |
@@ -150,8 +154,9 @@ python3 -I -B deploy/tests/security_test.py --label Nginx --control http://127.0
 
 四个脚本都以退出码表示失败数；`security_test.py --json <文件>`、`chat_stream_test.py --json <文件>`、`skill_chat_test.py --json <文件>` 另存结果。
 `markdown_xss_test.sh` 首次运行会把测试专用的 jsdom 装到 `deploy/.run/test-deps/`（不进入项目依赖和镜像）。
-它依次执行三个脚本：渲染模块、构建产物的登录与设置流程、前端行为（长会话渲染开销、回看历史时的滚动位置、断线重连、执行日志按需加载、图标上传失败提示、收尾阶段中断时的提示）。
-后两个脚本在 jsdom 里启动构建出的前端，能证明界面操作走通了、发出了什么请求、渲染出什么 DOM，但不是浏览器测试，页面观感仍需人工确认。
+它依次执行这些脚本：渲染模块、构建产物的登录与设置流程、前端行为（长会话渲染开销、回看历史时的滚动位置、断线重连、执行日志按需加载、图标上传失败提示、收尾阶段中断时的提示），
+以及 TASK-05 新增的模型配置与任务中心、版本与发布、可视化编辑、会话管理与项目（共 8 个，见「TASK-05」一节）。
+这些脚本在 jsdom 里启动构建出的前端，能证明界面操作走通了、发出了什么请求、渲染出什么 DOM，但不是浏览器测试，页面观感仍需人工确认。
 
 ## 稳定性回归测试（TASK-04C）
 
@@ -201,6 +206,45 @@ docker run --rm --network none --entrypoint sh self-system-control:latest \
     -c 'cd /app/control/frontend/dist && find . -type f | sort | xargs sha256sum' | cut -c1-16,65- > deploy/.run/dist-sums-final.txt
 ```
 加上 `SS_MARKDOWN_SAMPLE=<回复文件>` 可以把 `chat_stream_test.py` 保存的一条真实回复再渲染一遍。
+
+## TASK-05（DevForge）
+
+### 访问与鉴权的三层
+
+| 层 | 保护什么 | 怎么配置 | 位置 |
+|---|---|---|---|
+| 控制台登录 | 控制台的全部功能（对话、任务、模型配置、代码回退、发布等高权限操作） | `.env` 的 `AUTH_USERNAME` / `AUTH_PASSWORD` | `control/server/modules/auth.js` |
+| 平台页面访问密码 | 打开某个应用的页面（按应用路由单独设置，可随时修改或关闭） | 控制台 → 应用卡片「更多」→ 访问密码；密码以 scrypt 哈希保存，校验在控制端，应用容器经内部接口询问结果 | `control/server/modules/page-access.js`、`app/server/routes/page-access.js` |
+| 应用自己的业务鉴权 | 应用里的数据和功能 | 由应用自己实现（账号校验放在后端）；可选的应用级登录见上表 `APP_AUTH_*` | 应用代码 |
+
+- PROD（后端直接返回页面）：受保护的应用在没有有效凭证时返回"需要访问密码"的页面（HTTP 401），表单提交正确密码后签发 HttpOnly、SameSite=Lax 的凭证再进入。
+- DEV（页面由 Vite 开发服务器返回）：由应用前端调用 `/api/page-access/status` 做同样的拦截。**DEV 仍然只应在 SSH 隧道 / 可信网络下使用**，这一层拦截不是给 DEV 做安全边界的。
+- 页面访问密码只拦"打开页面"：应用自己的接口（`/api/…`）和前端静态资源不在它的范围内，需要保护的数据要靠应用自己的业务鉴权。
+- 从 v0.1.1 升级时：升级前**没有**页面内登录的应用，如果当时依靠控制台登录挡住访客，会被标记为"升级后锁定"（HTTP 403，页面说明要到控制台处理），直到给它们设置访问密码或明确关闭保护；自带页面内登录的应用保持原样，不会被锁定。
+
+### 应用端代码的同步（从 v0.1.1 升级时）
+
+应用代码在数据卷 `self-system_app-data` 里（卷根对应仓库的 `app/`），镜像升级**不会**自动覆盖它。全新安装不需要处理（卷为空时由应用容器复制初始代码）；
+从 v0.1.1 升级时要把 TASK-05 改动的应用端文件同步进卷，否则"访问密码"和"可视化编辑"在已有应用上不生效：
+
+- 直接复制 8 个文件：`frontend/index.html`、`frontend/src/App.vue`、`frontend/src/cocreate-inspector.js`、`frontend/src/main.js`、`frontend/src/views/HomePage.vue`、
+  `server/auth.js`、`server/routes/pwa.js`、`server/routes/page-access.js`（新增）；
+- `server/index.js` 只合并三处改动（引入并挂载 `page-access.js`、`trust proxy`），**不要整个覆盖** —— 应用自己的接口登记在这个文件的 `APP ROUTES` 区里；
+- 文件属主保持 `1001:1001`；同步完在应用仓库里提交一次（不推送）。
+
+### 回归测试
+
+| 命令 | 验证内容 |
+|---|---|
+| `bash deploy/tests/task05_server_unit_test.sh [镜像]`（加 `--tree` 测工作区代码） | 服务端单元测试（一次性容器，不碰数据）：数据库扩展的重复执行与回滚语句、模型配置、任务环境、连接测试分类、任务中心、页面访问密码、会话管理、版本与发布 |
+| `bash deploy/tests/security-lab.sh start <镜像> deploy/tests/fake-claude.sh` → `python3 -I -B deploy/tests/task05_lab_test.py --label <名称> --json <文件>` → `bash deploy/tests/security-lab.sh stop` | 隔离实例 + CLI 替身（不调用模型）：鉴权边界、命名、项目、多模型配置与密钥脱敏、连接测试、并发任务各用各的密钥、任务中心、页面访问密码、会话搜索与大数据量耗时、版本与回退、发布记录。`SECURITY_LAB_DATA_MB=192` 给灌入测试数据用 |
+| `python3 -I -B deploy/tests/task05_real_test.py --label <名称> --json <文件>` | **正式实例 + 真实模型 + 真实 CLI**：迁移结果、接口与 CLI 连接测试、并发任务各用各的密钥（无效密钥的任务不会成功）、换配置后的会话恢复与恢复不了时的提示、DEV/PROD 打开页面不需要控制台密码、访问密码在 PROD / DEV 上的实际拦截、可视化编辑（真实模型改真实代码 + Vite 热更新）、真实发布一次、搜索耗时、清理与密钥不外泄。会在应用里放一个临时页面并让模型修改它，结束时删除；`--skip visual,publish` 可跳过指定部分 |
+| `deploy/tests/frontend_*_test.mjs`（由 `markdown_xss_test.sh` 一起执行） | 前端脚本（jsdom，不是浏览器）：新增 `profiles_tasks`（模型配置与任务中心）、`publish`（版本与发布）、`visual_edit`（可视化编辑页面）、`task05_workspace`（会话管理、项目、访问密码弹窗） |
+
+`deploy/tests/security_test.py`、`stability_test.py`、`task_flow_test.py`、`model_test.py` 等原有脚本继续适用，用来确认 TASK-04 的核心与安全修复没有被 TASK-05 破坏。
+部署之后核对运行中的容器时，前端产物的清单换成本次镜像的：
+`DIST_SUMS=deploy/.run/dist-sums-task05.txt bash deploy/tests/deploy_verify.sh`（清单按上一节的命令从 `self-system-control:latest` 重新生成）。
+`selfsystem_test.py` 里关于应用访问的两项按 TASK-05 的新行为判定（不登录能打开页面、控制台账号不能登录应用、访问密码闸门已接入）。
 
 ## Claude Code CLI 版本
 

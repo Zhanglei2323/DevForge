@@ -273,8 +273,11 @@ await section('PWA 图标上传', async () => {
     pg.w.URL.createObjectURL = () => 'blob:test';
     const d = pg.w.document;
     await sleep(400);
+    // TASK-05：应用卡片上次常用的操作（PWA 设置等）收进了"更多操作"菜单，先打开菜单
+    const menuButton = d.querySelector('[data-testid="page-menu-' + page.id + '"]');
+    if (menuButton) { menuButton.click(); await sleep(150); }
     const open = [...d.querySelectorAll('button')].find(b => b.querySelector('i.ph-device-mobile'));
-    if (!open) return note('PWA/图标上传失败时有明确提示', { ok: false }, '首页的应用卡片上没有找到 PWA 设置按钮');
+    if (!open) return note('PWA/图标上传失败时有明确提示', { ok: false }, '首页的应用卡片（更多操作菜单）里没有找到 PWA 设置按钮');
     open.click();
     await sleep(400);
     const input = d.querySelector('input[type="file"][accept="image/*"]');

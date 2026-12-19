@@ -14,33 +14,110 @@
       :watchIds="[...watchSet]"
       :hasWatchItems="hasWatchItems"
       :showWatchOnly="showWatchOnly"
+      :projects="projects"
+      :filterProjectId="listState.projectId"
+      :archivedView="listState.archived"
+      :query="listState.q"
+      :hasMore="listState.hasMore"
+      :total="listState.total"
+      :loading="listState.loading"
       @select="onSelect"
       @create="createConv"
       @delete="deleteConv"
       @rename="renameConv"
       @toggle-watch="toggleWatchConv"
       @toggle-watch-filter="showWatchOnly = !showWatchOnly"
+      @search="onSearch"
+      @filter-project="onFilterProject"
+      @toggle-archived="onToggleArchived"
+      @load-more="fetchConvs({ append: true })"
+      @pin="(id, value) => updateMeta(id, { pinned: value })"
+      @archive="archiveConv"
+      @set-project="(id, projectId) => updateMeta(id, { appProjectId: projectId })"
+      @open-tasks="openTasksFor"
     />
-    <ChatPanel
-      :conversationId="activeId"
-      :messages="messages"
-      :isProcessing="isProcessing"
-      :processingNote="cancelNote.id && cancelNote.id === activeId ? cancelNote.text : ''"
-      :streamingOutput="streamingOutput"
-      :chatTitle="currentTitle"
-      :todoContent="todoContent"
-      :watchMsgIds="watchMsgIds"
-      :pages="pages"
-      :skills="skills"
-      :uiStyles="uiStyles"
-      :queuedMessageIds="currentQueuedMessageIds"
-      :flowState="flowState"
-      @send="handleSend"
-      @cancel="cancelTask"
-      @toggle-sidebar="showSidebar = !showSidebar"
-      @toggle-watch-msg="toggleWatchMsg"
-      @remove-queued="removeQueuedMessage"
-    />
+    <div class="flex-1 flex flex-col min-w-0 min-h-0">
+      <!-- 提示条：切换模型后的恢复说明、选定的配置被停用等 -->
+      <div v-if="activeNotice" class="shrink-0 flex items-start gap-2 px-6 py-2.5 text-xs leading-relaxed bg-amber-50 border-b border-amber-100 text-amber-800">
+        <i class="ph ph-warning-circle text-base mt-px shrink-0"></i>
+        <span>{{ activeNotice }}</span>
+      </div>
+      <ChatPanel
+        :conversationId="activeId"
+        :messages="messages"
+        :isProcessing="isProcessing"
+        :processingNote="cancelNote.id && cancelNote.id === activeId ? cancelNote.text : ''"
+        :streamingOutput="streamingOutput"
+        :chatTitle="currentTitle"
+        :todoContent="todoContent"
+        :watchMsgIds="watchMsgIds"
+        :pages="pages"
+        :skills="skills"
+        :uiStyles="uiStyles"
+        :queuedMessageIds="currentQueuedMessageIds"
+        :flowState="flowState"
+        @send="handleSend"
+        @cancel="cancelTask"
+        @toggle-sidebar="showSidebar = !showSidebar"
+        @toggle-watch-msg="toggleWatchMsg"
+        @remove-queued="removeQueuedMessage"
+      >
+        <template #header-actions>
+          <span v-if="activeConv && activeConv.project_name" :title="activeConv.project_name"
+            class="hidden md:inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium bg-stone-100 text-ink-600 border border-stone-200 max-w-[9rem]">
+            <i class="ph ph-folders text-xs shrink-0"></i><span class="truncate">{{ activeConv.project_name }}</span>
+          </span>
+          <button v-if="activeConv" @click="updateMeta(activeId, { pinned: !activeConv.pinned })" :title="activeConv.pinned ? '取消置顶' : '置顶'"
+            class="w-8 h-8 flex items-center justify-center rounded-full transition-colors hover:bg-stone-100"
+            :class="activeConv.pinned ? 'text-brand-600' : 'text-ink-400 hover:text-ink-700'">
+            <i :class="activeConv.pinned ? 'ph-fill ph-push-pin' : 'ph ph-push-pin'" class="text-base"></i>
+          </button>
+          <button v-if="activeConv" @click="archiveConv(activeId, !activeConv.archived)" :title="activeConv.archived ? '取消归档' : '归档'"
+            class="w-8 h-8 flex items-center justify-center rounded-full transition-colors text-ink-400 hover:text-ink-700 hover:bg-stone-100">
+            <i class="ph ph-archive-box text-base"></i>
+          </button>
+
+          <!-- 本次任务使用的模型：发送前就能看到；点击可以为这个会话换一份配置 -->
+          <div v-if="activeConv" ref="modelMenuRef" class="relative">
+            <button @click="modelMenuOpen = !modelMenuOpen" title="这个会话使用的模型配置"
+              class="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-full text-xs font-medium border transition-colors max-w-[12rem]"
+              :class="modelInfo && modelInfo.effective
+                ? 'bg-brand-50 text-brand-700 border-brand-100 hover:border-brand-300'
+                : 'bg-paper text-ink-500 border-stone-200 hover:border-stone-300'">
+              <i class="ph ph-cpu text-xs shrink-0"></i>
+              <span class="truncate">{{ modelLabel }}</span>
+              <i class="ph ph-caret-down text-[10px] shrink-0"></i>
+            </button>
+            <div v-if="modelMenuOpen" class="absolute right-0 top-9 z-40 w-72 bg-paper border border-stone-200 rounded-xl shadow-lg py-1 animate-fade-in-up">
+              <div class="px-3 pt-2 pb-1 text-[11px] font-medium text-ink-400">这个会话使用的模型配置</div>
+              <button v-for="item in modelOptions" :key="item.id" @click="chooseModel(item.id)"
+                class="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-stone-50 transition-colors">
+                <i class="mt-0.5 text-sm shrink-0" :class="modelInfo && modelInfo.selected && modelInfo.selected.id === item.id ? 'ph-fill ph-check-circle text-brand-500' : 'ph ph-circle text-ink-200'"></i>
+                <span class="min-w-0">
+                  <span class="block text-[13px] font-medium text-ink-800 truncate">
+                    {{ item.name }}
+                    <span v-if="item.isDefault" class="ml-1 text-[10px] font-medium text-brand-600 bg-brand-50 border border-brand-100 rounded-full px-1.5 align-middle">默认</span>
+                    <span v-if="!item.enabled" class="ml-1 text-[10px] font-medium text-ink-400 bg-stone-100 border border-stone-200 rounded-full px-1.5 align-middle">已停用</span>
+                  </span>
+                  <span class="block text-[11px] text-ink-400 truncate">{{ item.providerLabel }} · {{ item.model }}</span>
+                </span>
+              </button>
+              <div class="my-1 border-t border-stone-100"></div>
+              <button @click="chooseModel(null)" class="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-stone-50 transition-colors">
+                <i class="mt-0.5 text-sm shrink-0" :class="!modelInfo || !modelInfo.selected ? 'ph-fill ph-check-circle text-brand-500' : 'ph ph-circle text-ink-200'"></i>
+                <span class="min-w-0">
+                  <span class="block text-[13px] font-medium text-ink-800">跟随默认配置</span>
+                  <span class="block text-[11px] text-ink-400">新任务使用当时的默认配置{{ modelInfo && modelInfo.default ? `（现在是「${modelInfo.default.name}」）` : '' }}</span>
+                </span>
+              </button>
+              <div v-if="modelInfo && !modelInfo.effective" class="px-3 py-2 text-[11px] text-ink-400 leading-snug">
+                还没有任何模型配置，任务沿用 Claude CLI 自己的全局配置。可以在「设置 → 模型配置」里添加。
+              </div>
+            </div>
+          </div>
+        </template>
+      </ChatPanel>
+    </div>
 
     <!-- 并行任务确认弹窗 -->
     <div v-if="parallelConfirm" class="fixed inset-0 bg-ink-900/20 backdrop-blur-[2px] z-50 flex items-center justify-center p-4" @click.self="cancelParallel">
@@ -72,9 +149,13 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
 import ConversationList from '../components/ConversationList.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import { createReconnectingSocket } from '../utils/reconnecting-socket'
+
+const router = useRouter()
+const route = useRoute()
 
 const API = ''
 
@@ -105,6 +186,16 @@ const pages = ref([])
 const skills = ref([])
 // UI 风格列表（用于 @@ 触发）
 const uiStyles = ref([])
+// 项目列表（会话可以归属到项目；侧栏按项目筛选）
+const projects = ref([])
+
+async function fetchProjects() {
+  try {
+    const r = await fetch(`${API}/api/app-projects`)
+    const d = await r.json()
+    if (d.success) projects.value = d.data || []
+  } catch {}
+}
 
 async function fetchPages() {
   try {
@@ -206,32 +297,193 @@ const runningTasks = computed(() => {
   return processingList.value
     .filter(id => id !== activeId.value)
     .map(id => {
-      const conv = conversations.value.find(c => c.id === id)
+      const conv = convIndex.value.get(id) || conversations.value.find(c => c.id === id)
       return { id, title: conv ? conv.title : '未知对话' }
     })
 })
 
+// ---- 会话管理（TASK-05）：分页列表、搜索、按项目筛选、归档 ----
+// conversations 是当前列表这一页的数据；convIndex 汇集所有已知会话的整理信息（标题、归属、置顶…），
+// 当前会话不在列表这一页里时（被筛选掉、在下一页）标题和状态照样能显示
+const convIndex = ref(new Map())
+const listState = ref({ q: '', projectId: '', archived: false, total: 0, hasMore: false, loading: false })
+const PAGE_SIZE = 100
+let listSeq = 0          // 只采用最后一次请求的结果
+
+const indexRow = (row) => {
+  if (!row || !row.id) return
+  convIndex.value.set(row.id, { ...(convIndex.value.get(row.id) || {}), ...row })
+}
+const patchConv = (id, patch) => {
+  indexRow({ id, ...patch })
+  const item = conversations.value.find(c => c.id === id)
+  if (item) Object.assign(item, patch)
+}
+const activeConv = computed(() => (activeId.value ? convIndex.value.get(activeId.value) || null : null))
+
 const currentTitle = computed(() => {
   if (!activeId.value) return '选择一个对话'
-  const conv = conversations.value.find(c => c.id === activeId.value)
+  const conv = convIndex.value.get(activeId.value) || conversations.value.find(c => c.id === activeId.value)
   return conv ? conv.title : '对话'
 })
 
-async function fetchConvs() {
+async function fetchConvs({ append = false } = {}) {
+  const { q, projectId, archived } = listState.value
+  const seq = ++listSeq
+  const offset = append ? conversations.value.length : 0
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset), archived: archived ? '1' : '0' })
+  if (q) params.set('q', q)
+  if (projectId) params.set('projectId', projectId)
+  listState.value.loading = true
   try {
-    const r = await fetch(`${API}/api/conversations`)
+    const r = await fetch(`${API}/api/conversations/list?${params}`)
     const d = await r.json()
+    if (seq !== listSeq) return          // 期间筛选条件变了，或又发了一次请求：丢弃这次的结果
     if (d.success) {
-      conversations.value = d.data
-      if (!activeId.value && d.data.length) {
+      const rows = d.data || []
+      conversations.value = append ? [...conversations.value, ...rows] : rows
+      rows.forEach(indexRow)
+      listState.value.total = typeof d.total === 'number' ? d.total : rows.length
+      listState.value.hasMore = conversations.value.length < listState.value.total
+      if (!activeId.value && rows.length) {
         const saved = localStorage.getItem('activeConvId')
-        const found = saved && d.data.find(c => c.id === saved)
-        activeId.value = found ? saved : d.data[0].id
+        const found = saved && rows.find(c => c.id === saved)
+        activeId.value = found ? saved : rows[0].id
         localStorage.setItem('activeConvId', activeId.value)
       }
     }
+  } catch {
+  } finally {
+    if (seq === listSeq) listState.value.loading = false
+  }
+}
+
+let listRefreshTimer = null
+// 别的窗口改了某个会话（置顶、归档、换项目）：先更新已知信息，稍后刷新一次列表
+function scheduleListRefresh() {
+  clearTimeout(listRefreshTimer)
+  listRefreshTimer = setTimeout(() => { fetchConvs() }, 400)
+}
+
+function onSearch(q) {
+  listState.value = { ...listState.value, q }
+  showWatchOnly.value = false
+  fetchConvs()
+}
+function onFilterProject(projectId) {
+  listState.value = { ...listState.value, projectId }
+  showWatchOnly.value = false
+  fetchConvs()
+}
+function onToggleArchived() {
+  listState.value = { ...listState.value, archived: !listState.value.archived, q: '' }
+  showWatchOnly.value = false
+  fetchConvs()
+}
+// 其他页面（项目卡片上的"查看对话"）要求按项目筛选
+function onFilterConversations(e) {
+  const projectId = e.detail?.projectId || ''
+  listState.value = { ...listState.value, projectId }
+  showWatchOnly.value = false
+  fetchConvs()
+}
+
+// 操作失败的原因（例如选用的模型配置已停用）显示在提示条里，几秒后消失
+const actionError = ref('')
+let actionErrorTimer = null
+const showActionError = (text) => {
+  actionError.value = text
+  clearTimeout(actionErrorTimer)
+  actionErrorTimer = setTimeout(() => { actionError.value = '' }, 8000)
+}
+
+async function updateMeta(id, patch) {
+  modelMenuOpen.value = false
+  try {
+    const r = await fetch(`${API}/api/conversations/${id}/meta`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    })
+    const d = await r.json()
+    if (d.success && d.data) {
+      patchConv(id, d.data)
+      if ('archived' in patch) await fetchConvs()    // 归档 / 取消归档后会话要从一个列表移到另一个列表
+      if ('modelProfileId' in patch) fetchModelInfo()
+      return true
+    } else if (d.error) {
+      showActionError(d.error)
+    }
+  } catch {}
+  return false
+}
+
+// 归档 / 取消归档。如果动的是当前打开的对话，它会从当前列表里移走：接着显示相邻的对话，列表空了就回到未选中状态
+async function archiveConv(id, value) {
+  const list = conversations.value
+  const idx = list.findIndex(c => c.id === id)
+  const next = idx >= 0 ? (list[idx + 1] || list[idx - 1]) : (list[0] || null)
+  const ok = await updateMeta(id, { archived: value })
+  if (!ok || activeId.value !== id) return
+  if (next) onSelect(next.id)
+  else { activeId.value = null; messages.value = []; localStorage.removeItem('activeConvId') }
+}
+
+function openTasksFor(conversationId) {
+  router.push({ path: '/tasks', query: { conversationId } })
+}
+
+// ---- 这个会话使用的模型配置：发送前就显示出来，任务执行时用 ----
+const modelInfo = ref(null)
+const modelProfiles = ref([])
+const modelMenuOpen = ref(false)
+const modelMenuRef = ref(null)
+
+async function fetchModelInfo() {
+  const id = activeId.value
+  if (!id) { modelInfo.value = null; return }
+  try {
+    const r = await fetch(`${API}/api/model-profiles/runtime?conversationId=${encodeURIComponent(id)}`)
+    const d = await r.json()
+    if (d.success && activeId.value === id) modelInfo.value = d.data
   } catch {}
 }
+async function fetchModelProfiles() {
+  try {
+    const r = await fetch(`${API}/api/model-profiles`)
+    const d = await r.json()
+    if (d.success) modelProfiles.value = d.data || []
+  } catch {}
+}
+const modelLabel = computed(() => {
+  const effective = modelInfo.value?.effective
+  return effective ? `${effective.name} · ${effective.model}` : 'CLI 全局配置'
+})
+const modelOptions = computed(() => {
+  const selected = modelInfo.value?.selected
+  const list = modelProfiles.value.filter(p => p.enabled || (selected && p.id === selected.id))
+  if (selected && !list.some(p => p.id === selected.id)) list.unshift(selected)
+  return list
+})
+async function chooseModel(profileId) {
+  modelMenuOpen.value = false
+  if (!activeId.value) return
+  const current = modelInfo.value?.selected?.id || null
+  if (current === profileId) return
+  await updateMeta(activeId.value, { modelProfileId: profileId })
+}
+function onDocClick(e) {
+  if (modelMenuOpen.value && modelMenuRef.value && !modelMenuRef.value.contains(e.target)) modelMenuOpen.value = false
+}
+const activeNotice = computed(() => {
+  if (actionError.value) return actionError.value
+  const info = modelInfo.value
+  if (!info || !activeId.value) return ''
+  if (info.usesFallback) {
+    return `会话选定的模型配置「${info.selected ? info.selected.name : ''}」已停用，新任务将使用默认配置${info.effective ? `「${info.effective.name}」` : ''}。`
+  }
+  if (info.resumeCheck && info.resumeCheck.pending) return info.resumeCheck.notice
+  return ''
+})
 
 async function fetchMessages(id) {
   if (!id) { messages.value = []; return }
@@ -274,8 +526,7 @@ async function renameConv(id, title) {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title })
     })
-    const conv = conversations.value.find(c => c.id === id)
-    if (conv) conv.title = title
+    patchConv(id, { title })
   } catch {}
 }
 
@@ -321,17 +572,33 @@ async function sendMessage(payload) {
   })
 
   // 发送消息
-  await fetch(`${API}/api/conversations/${activeId.value}/messages`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      content: content?.trim() || '',
-      attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
-      targetApps: targetApps || undefined,
-      targetSkills: targetSkills || undefined,
-      targetStyles: targetStyles || undefined,
-      useFlow: useFlow || undefined
+  try {
+    const r = await fetch(`${API}/api/conversations/${activeId.value}/messages`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        content: content?.trim() || '',
+        attachments: uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
+        targetApps: targetApps || undefined,
+        targetSkills: targetSkills || undefined,
+        targetStyles: targetStyles || undefined,
+        useFlow: useFlow || undefined
+      })
     })
-  })
+    const d = await r.json().catch(() => ({}))
+    // 消息没有被接收（例如模型配置不可用）：保留用户刚输入的内容，并把原因显示出来
+    if (!r.ok || d.success === false) {
+      messages.value.push({
+        id: 'err-' + Date.now(), role: 'system',
+        content: `消息没有被接收：${d.error || '请求失败'}`, created_at: new Date().toISOString()
+      })
+      return
+    }
+    if (d.notice) {
+      messages.value.push({ id: 'note-' + Date.now(), role: 'system', content: d.notice, created_at: new Date().toISOString() })
+    }
+  } catch (e) {
+    console.error('Send failed:', e)
+  }
 }
 
 // 发送前检查是否需要并行确认
@@ -498,6 +765,8 @@ function connectWs() {
       streamingOutput.value = ''
       flowState.value = null
       fetchConvs()
+      // 任务结束后模型配置的恢复提示可能变化（在新模型上成功恢复了会话）
+      if (!hasMore) fetchModelInfo()
     } else if (data.type === 'error') {
       if (data.conversationId) {
         processingList.value = processingList.value.filter(id => id !== data.conversationId)
@@ -531,8 +800,12 @@ function connectWs() {
         fetchMessages(activeId.value)
       }
     } else if (data.type === 'title_updated') {
-      const conv = conversations.value.find(c => c.id === data.conversationId)
-      if (conv) conv.title = data.title
+      patchConv(data.conversationId, { title: data.title })
+    } else if (data.type === 'conversation_updated') {
+      // 新的 WebSocket 消息类型：某个会话的整理信息（置顶、归档、项目、模型配置）变了
+      indexRow(data.conversation)
+      if (activeId.value === data.conversation?.id) fetchModelInfo()
+      scheduleListRefresh()
     }
   })
   socket.open()
@@ -542,6 +815,9 @@ function connectWs() {
 function onSwitchConversation(e) {
   const id = e.detail?.id
   if (id) {
+    // 新建的会话可能落在当前的筛选条件之外（例如正在按别的项目筛选）：清掉筛选再选中它
+    const { q, projectId, archived } = listState.value
+    if (q || projectId || archived) listState.value = { ...listState.value, q: '', projectId: '', archived: false }
     activeId.value = id
     localStorage.setItem('activeConvId', id)
     fetchConvs()
@@ -551,6 +827,8 @@ function onSwitchConversation(e) {
 watch(activeId, (id) => {
   fetchMessages(id)
   isProcessing.value = id ? processingList.value.includes(id) : false
+  modelMenuOpen.value = false
+  fetchModelInfo()
 })
 
 // TODO 进度轮询
@@ -581,16 +859,27 @@ watch(isProcessing, (val) => {
   else stopTodoPoll()
 })
 onMounted(() => {
+  // 其他页面带着筛选条件过来（项目卡片上的"查看对话"：/chat?project=<项目 ID>）
+  const projectFilter = typeof route.query.project === 'string' ? route.query.project : ''
+  if (projectFilter) listState.value = { ...listState.value, projectId: projectFilter }
   fetchConvs()
   fetchPages()
   fetchSkills()
   fetchUiStyles()
+  fetchProjects()
+  fetchModelProfiles()
   connectWs()
   window.addEventListener('switch-conversation', onSwitchConversation)
+  window.addEventListener('filter-conversations', onFilterConversations)
+  document.addEventListener('click', onDocClick)
 })
 onUnmounted(() => {
   if (socket) socket.close()
   stopTodoPoll()
+  clearTimeout(listRefreshTimer)
   window.removeEventListener('switch-conversation', onSwitchConversation)
+  window.removeEventListener('filter-conversations', onFilterConversations)
+  document.removeEventListener('click', onDocClick)
+  clearTimeout(actionErrorTimer)
 })
 </script>

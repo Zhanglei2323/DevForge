@@ -6,8 +6,8 @@
  * 接口请求和 WebSocket 都换成由脚本控制的替身，然后操作界面、检查渲染出来的 DOM：
  *
  *   登录：未登录时显示登录表单 → 输入账号密码后进入主界面；密码错误时留在登录页并提示。
- *   设置：打开设置弹窗读取模型配置（接口返回的是脱敏后的密钥）→ 不改密钥直接保存时不会把掩码值当成新密钥提交
- *         → 输入新密钥、改模型后保存会提交新值 → UI 风格的保存只提交风格本身。
+ *   设置：打开设置弹窗读取模型配置（TASK-05 起是多份模型配置，接口返回的仍是脱敏后的密钥）→ 不改密钥直接保存时
+ *         不会把掩码值当成新密钥提交 → 输入新密钥、改模型后保存会提交新值 → UI 风格的保存只提交风格本身。
  *   渲染：进入对话页，给界面一条同时含有正常 Markdown 和攻击写法的助手回复，再模拟一条流式输出，
  *         检查渲染结果里没有可执行内容、Markdown 结构和文字都保留。
  *
@@ -20,11 +20,25 @@
 import { launch, dangers, loginForm, type, sleep, CONV, REPLY, STREAM, record, finish } from './frontend_harness.mjs';
 
 const baseline = process.argv.includes('--baseline');
-// 假后端里的 Claude Code 配置：与正式接口的返回约定一致，密钥是脱敏后的掩码值
-const CLAUDE_CFG = { provider: 'anthropic', apiKey: '****LAB1', hasApiKey: true, model: 'lab-model-old', baseUrl: 'https://lab.invalid', proxyUrl: '', proxyKey: '' };
+// 假后端里的模型配置（TASK-05：多份配置）：与正式接口 /api/model-profiles 的返回约定一致，密钥是脱敏后的掩码值
+const PROFILE = {
+  id: 'prof-lab-1', name: '默认配置', provider: 'anthropic', providerLabel: 'Anthropic 兼容接口', envBased: true,
+  baseUrl: 'https://lab.invalid', model: 'lab-model-old', proxyUrl: '', extraEnv: {},
+  hasApiKey: true, apiKeyMasked: '****LAB1', hasProxyKey: false, proxyKeyMasked: '',
+  isDefault: true, enabled: true, lastApiTest: null, lastApiTestAt: null, lastCliTest: null, lastCliTestAt: null,
+  usageCount: 0, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z'
+};
+const PROVIDERS_META = [{
+  key: 'anthropic', label: 'Anthropic 兼容接口', envBased: true, hasBaseUrl: true, hasProxy: false, fixedBaseUrl: '',
+  defaultModel: 'claude-sonnet-4-20250514', hint: '', apiTestSupported: true
+}];
 const json = (body, status = 200) => ({ status, body: JSON.stringify(body) });
-const settingsReply = ctx => ctx.path === '/api/settings/claude-config' ? json({ success: true, data: CLAUDE_CFG })
-  : ctx.path === '/api/settings' ? json({ success: true, data: { uiStyle: '测试风格' } }) : undefined;
+const settingsReply = ctx => {
+  if (ctx.path === '/api/model-profiles') return json({ success: true, data: [PROFILE], defaultId: PROFILE.id });
+  if (ctx.path === '/api/model-profiles/meta') return json({ success: true, data: { providers: PROVIDERS_META } });
+  if (ctx.path === '/api/settings') return json({ success: true, data: { uiStyle: '测试风格' } });
+  return undefined;
+};
 
 try {
   // ================================================================ 登录
@@ -75,12 +89,19 @@ try {
     const h = [...sd.querySelectorAll('h2')].find(x => x.textContent.trim() === '设置');
     return h ? h.parentElement.parentElement : null;
   };
-  const claudeSection = () => {
-    const h = [...sd.querySelectorAll('h3')].find(x => x.textContent.trim() === 'Claude Code 配置');
-    return h ? h.parentElement.parentElement : null;
-  };
-  const keyInput = () => sd.querySelector('input[placeholder="输入 API Key"]');
+  // TASK-05：设置里的"模型配置"一节（多份配置）。桌面上可见的是右侧内容区里的那一份（设置弹窗在手机布局下还会各挂载一份隐藏的）
+  const profilesSections = () => [...sd.querySelectorAll('.model-profiles-section')];
+  const visibleSection = () => profilesSections().find(sec => sec.querySelector('button[data-action="edit"]')) || profilesSections()[0] || null;
+  const visibleForm = () => profilesSections().map(sec => sec.querySelector('input[data-field="apiKey"]')).find(Boolean) || null;
   const styleBox = () => sd.querySelector('textarea[placeholder^="描述你期望的 UI 风格"]');
+  const openEditor = () => {
+    // 设置弹窗里的区块都是双实例：两份都要操作，断言才稳定
+    for (const sec of profilesSections()) {
+      const b = sec.querySelector('button[data-action="edit"]');
+      if (b) b.click();
+    }
+  };
+  const saveAll = () => profilesSections().map(sec => clickButton(sec, '保存')).every(Boolean);
   const lastPost = url => {
     const c = [...cfg.calls].reverse().find(x => x.method === 'POST' && x.url === url);
     if (!c) return null;
@@ -90,27 +111,41 @@ try {
   const gear = [...sd.querySelectorAll('nav button')].find(b => b.querySelector('i.ph-gear-six'));
   if (gear) gear.click();
   await sleep(400);
-  const opened = !!gear && !!modal() && !!claudeSection();
+  const sec = visibleSection();
+  const opened = !!gear && !!modal() && !!sec && profilesSections().length >= 1;
   record('设置/打开设置弹窗并读取模型配置',
-    opened && keyInput()?.value === '****LAB1' && keyInput().type === 'password' && modal().textContent.includes('已配置'),
-    `设置弹窗与模型配置表单已出现=${opened}；密钥输入框里的值=${JSON.stringify(keyInput()?.value ?? null)}，输入框类型=${keyInput()?.type}；显示“已配置”=${!!modal() && modal().textContent.includes('已配置')}`);
+    opened && sec.textContent.includes('****LAB1') && !sd.body.textContent.includes('lab-model-old\nlab-model-old') && sec.querySelectorAll('input[data-field="apiKey"]').length === 0,
+    `设置弹窗与模型配置列表已出现=${opened}；列表里显示的是掩码=${!!sec && sec.textContent.includes('****LAB1')}；没有打开的编辑表单=${!!sec && sec.querySelectorAll('input[data-field="apiKey"]').length === 0}`);
 
-  const saved1 = clickButton(claudeSection(), '保存');
+  openEditor();
+  await sleep(200);
+  const keyBox = visibleForm();
+  record('设置/掩码值只用于显示，不回填到密钥输入框',
+    !!keyBox && keyBox.value === '' && keyBox.type === 'password' && String(keyBox.placeholder).includes('****LAB1'),
+    `密钥输入框里的值=${JSON.stringify(keyBox?.value ?? null)}，输入框类型=${keyBox?.type}，占位文字带掩码=${String(keyBox?.placeholder).includes('****LAB1')}`);
+
+  const saved1 = saveAll();
   await sleep(400);
-  const b1 = lastPost('/api/settings/claude-config');
+  const puts1 = cfg.calls.filter(x => x.method === 'PUT' && x.url === '/api/model-profiles/prof-lab-1');
+  const b1 = puts1.length ? JSON.parse(puts1[puts1.length - 1].body) : null;
   record('设置/不改密钥直接保存时不提交掩码值',
-    saved1 && !!b1 && !('apiKey' in b1) && !('proxyKey' in b1) && b1.provider === 'anthropic' && b1.model === 'lab-model-old' && b1.baseUrl === 'https://lab.invalid' &&
-      !!modal() && modal().textContent.includes('配置已保存并生效'),
-    `保存请求的请求体=${JSON.stringify(b1)}；界面提示=${!!modal() && modal().textContent.includes('配置已保存并生效') ? '“配置已保存并生效”' : '未出现'}`);
+    saved1 && !!b1 && !('apiKey' in b1) && !('proxyKey' in b1) && b1.provider === 'anthropic' && b1.model === 'lab-model-old' && b1.baseUrl === 'https://lab.invalid'
+      && !!modal() && modal().textContent.includes('配置已保存并生效'),
+    `保存请求：${puts1.length ? 'PUT /api/model-profiles/prof-lab-1' : '无'}，请求体=${JSON.stringify(b1)}；界面提示=${!!modal() && modal().textContent.includes('配置已保存并生效') ? '“配置已保存并生效”' : '未出现'}`);
 
-  type(cfg, 'input[placeholder="输入 API Key"]', 'lab-new-key-0001');
-  type(cfg, 'input[placeholder="claude-sonnet-4-20250514"]', 'lab-model-new');
-  const saved2 = clickButton(claudeSection(), '保存');
+  openEditor();
+  await sleep(200);
+  for (const sec2 of profilesSections()) {
+    type(cfg, '.model-profiles-section input[data-field="apiKey"]', 'lab-new-key-0001', sec2);
+    type(cfg, '.model-profiles-section input[data-field="model"]', 'lab-model-new', sec2);
+  }
+  const saved2 = saveAll();
   await sleep(400);
-  const b2 = lastPost('/api/settings/claude-config');
+  const puts2 = cfg.calls.filter(x => x.method === 'PUT' && x.url === '/api/model-profiles/prof-lab-1');
+  const b2 = puts2.length ? JSON.parse(puts2[puts2.length - 1].body) : null;
   record('设置/输入新密钥后保存会提交新值',
     saved2 && !!b2 && b2.apiKey === 'lab-new-key-0001' && b2.model === 'lab-model-new' && b2.provider === 'anthropic' && b2.baseUrl === 'https://lab.invalid',
-    `请求体里：新密钥=${b2?.apiKey === 'lab-new-key-0001' ? '已提交（与输入一致）' : '未提交'}；模型=${JSON.stringify(b2?.model ?? null)}；请求体的其余字段=${JSON.stringify({ provider: b2?.provider, baseUrl: b2?.baseUrl, proxyUrl: b2?.proxyUrl })}`);
+    `请求体里：新密钥=${b2?.apiKey === 'lab-new-key-0001' ? '已提交（与输入一致）' : '未提交'}；模型=${JSON.stringify(b2?.model ?? null)}；请求体的其余字段=${JSON.stringify({ provider: b2?.provider, baseUrl: b2?.baseUrl })}`);
 
   const styleNav = modal() && [...modal().querySelectorAll('nav button')].find(b => b.textContent.trim() === 'UI 风格');
   if (styleNav) styleNav.click();

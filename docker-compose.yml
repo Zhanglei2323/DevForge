@@ -47,6 +47,8 @@ services:
       # 登录鉴权（留空则不启用鉴权）
       - AUTH_USERNAME=${AUTH_USERNAME}
       - AUTH_PASSWORD=${AUTH_PASSWORD}
+      # 内部令牌：应用容器调用控制端的内部接口（页面访问密码）时使用，与 app-dev / app-prod 的值相同（TASK-05）
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
     restart: unless-stopped
     stdin_open: true
     tty: true
@@ -69,9 +71,12 @@ services:
     environment:
       # Vite proxy 通过 Docker 网络访问控制后端
       - CONTROL_BACKEND_URL=http://control:3000
-      # 登录鉴权（与控制端共享凭据）
-      - AUTH_USERNAME=${AUTH_USERNAME}
-      - AUTH_PASSWORD=${AUTH_PASSWORD}
+      # 应用访问与控制台登录解耦（TASK-05）：打开 DEV 页面不再需要控制台密码（DEV 仍应只在 SSH 隧道 / 可信网络下使用）。
+      # 可选的应用级登录：设置 APP_AUTH_USERNAME / APP_AUTH_PASSWORD 后，整个应用需要登录（默认留空 = 不需要）
+      - APP_AUTH_USERNAME=${APP_AUTH_USERNAME:-}
+      - APP_AUTH_PASSWORD=${APP_AUTH_PASSWORD:-}
+      # 调用控制端内部接口（页面访问密码）用的内部令牌，与 control 相同
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
     restart: unless-stopped
     networks:
       - app-network
@@ -92,9 +97,11 @@ services:
     environment:
       - NODE_ENV=production
       - CONTROL_BACKEND_URL=http://control:3000
-      # 登录鉴权（与控制端共享凭据）
-      - AUTH_USERNAME=${AUTH_USERNAME}
-      - AUTH_PASSWORD=${AUTH_PASSWORD}
+      # 应用访问与控制台登录解耦（TASK-05）：打开 PROD 页面不再需要控制台密码；
+      # 需要挡住访客时，在控制台给应用单独设置"访问密码"。可选的应用级登录同 app-dev
+      - APP_AUTH_USERNAME=${APP_AUTH_USERNAME:-}
+      - APP_AUTH_PASSWORD=${APP_AUTH_PASSWORD:-}
+      - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
     restart: unless-stopped
     networks:
       - app-network

@@ -5,6 +5,7 @@
  * 但通用的 /api/settings 会把整份设置原样返回，其中包括明文的模型密钥。
  * 这里按字段名识别密钥类的字符串字段并统一替换为掩码。
  */
+import { LEGACY_LOCK } from '../modules/page-access.js';
 
 // 字段名以此结尾的视为密钥：apiKey、proxyKey、accessToken、password、secret …
 const SECRET_KEY = /(key|token|secret|password|passwd|credential)s?$/i;
@@ -40,6 +41,12 @@ export function redactSecrets(value) {
  */
 export function withoutPageSecret(page) {
   if (!page || typeof page !== 'object') return page;
-  const { auth_password, ...rest } = page;
-  return { ...rest, hasAuthPassword: !!auth_password };
+  // 平台页面访问密码只以哈希形式保存（TASK-05）：哈希同样不返回，只告知是否已设置、是否还在等待处理
+  const { auth_password, access_password_hash, access_password_updated_at, ...rest } = page;
+  return {
+    ...rest,
+    hasAuthPassword: !!auth_password,
+    hasAccessPassword: !!access_password_hash,
+    accessLocked: access_password_hash === LEGACY_LOCK
+  };
 }

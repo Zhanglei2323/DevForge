@@ -2,11 +2,15 @@
   <section class="flex-1 flex flex-col h-full relative bg-paper shadow-[-10px_0_30px_rgba(0,0,0,0.02)] sm:rounded-tl-[2.5rem] overflow-hidden border-l border-stone-100">
     <!-- Header -->
     <header class="h-16 flex items-center px-6 justify-between shrink-0 bg-paper/90 backdrop-blur-sm z-10">
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3 min-w-0">
         <button @click="$emit('toggle-sidebar')" class="sm:hidden p-2 -ml-2 text-ink-500 hover:bg-stone-100 rounded-full transition-colors">
           <i class="ph ph-list text-xl"></i>
         </button>
-        <h3 class="font-serif font-medium text-ink-900 text-lg">{{ chatTitle }}</h3>
+        <h3 class="font-serif font-medium text-ink-900 text-lg truncate">{{ chatTitle }}</h3>
+      </div>
+      <!-- 头部操作区（模型配置、置顶、归档等，由对话页提供） -->
+      <div class="flex items-center gap-1.5 shrink-0">
+        <slot name="header-actions"></slot>
       </div>
     </header>
 

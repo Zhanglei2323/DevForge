@@ -59,6 +59,9 @@ export async function launch(opts = {}) {
     }
     if (!state.authenticated && path !== '/api/health') return json({ success: false, error: '未登录' }, 401);
     if (path === '/api/conversations') return json({ success: true, data: [{ id: CONV, title: '验收示例对话' }] });
+    // TASK-05：对话页改用分页列表接口；发送前会读取这个会话的模型配置
+    if (path === '/api/conversations/list') return json({ success: true, total: 1, data: [{ id: CONV, title: '验收示例对话', created_at: '2026-12-01T00:00:00.000Z', updated_at: '2026-12-01T00:00:00.000Z', pinned: false, archived: false, running: null }] });
+    if (path === '/api/model-profiles/runtime') return json({ success: true, data: { selected: null, default: null, effective: null, usesFallback: false, usesGlobalConfig: true, resumeCheck: { pending: false, notice: '' } } });
     if (path === `/api/conversations/${CONV}/messages`) return json({ success: true, data: messages });
     if (path === `/api/conversations/${CONV}/todo`) return json({ success: true, content: null });
     if (path === '/api/app/logs' || path === '/api/control/logs') return json({ success: true, data: '' });
@@ -68,7 +71,9 @@ export async function launch(opts = {}) {
   const problems = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', e => { if (!/HTMLCanvasElement/.test(String(e.message))) problems.push('jsdomError: ' + String(e.message || e).slice(0, 200)); });
-  vc.on('error', (...a) => problems.push('console.error: ' + a.map(x => (x && x.message) || String(x)).join(' ').slice(0, 240)));
+  // 错误对象带上堆栈里的第一处位置，失败时好定位（构建产物里的位置对应打包后的文件）
+  vc.on('error', (...a) => problems.push('console.error: ' + a.map(x => (x && x.message) || String(x)).join(' ').slice(0, 240)
+    + (a.find(x => x && x.stack) ? ' @ ' + String(a.find(x => x && x.stack).stack).split('\n').slice(1, 3).join(' | ').slice(0, 260) : '')));
   const dom = new JSDOM(readFileSync(DIST + '/index.html', 'utf8'), { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
 
@@ -115,8 +120,8 @@ export function dangers(root) {
 }
 
 export const loginForm = w => w.document.querySelector('input[autocomplete="current-password"]');
-export const type = (pg, selector, value) => {
-  const el = pg.w.document.querySelector(selector);
+export const type = (pg, selector, value, root) => {
+  const el = (root || pg.w.document).querySelector(selector);
   el.value = value;
   el.dispatchEvent(new pg.w.Event('input', { bubbles: true }));
 };

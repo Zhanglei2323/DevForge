@@ -12,7 +12,7 @@
           <i class="ph-fill ph-fingerprint text-3xl text-brand-500"></i>
         </div>
       </div>
-      <h1 class="text-xl font-serif font-semibold text-ink-900 text-center mb-6">数字分身控制台</h1>
+      <h1 class="text-xl font-serif font-semibold text-ink-900 text-center mb-6">DevForge 控制台</h1>
       <div class="space-y-4">
         <div>
           <label class="block text-xs font-medium text-ink-600 mb-1.5">用户名</label>
@@ -81,7 +81,7 @@
         :class="$route.name === 'collection' ? 'text-brand-700 bg-brand-50' : 'text-ink-500 hover:text-ink-900 bg-transparent hover:bg-stone-50'"
       >
         <i class="text-xl sm:text-lg" :class="$route.name === 'collection' ? 'ph-fill ph-cards' : 'ph ph-cards'"></i>
-        <span class="hidden sm:inline">页面集合</span>
+        <span class="hidden sm:inline">应用</span>
       </router-link>
 
       <router-link
@@ -109,6 +109,17 @@
       >
         <i class="text-xl sm:text-lg" :class="$route.name === 'canvas' ? 'ph-fill ph-frame-corners' : 'ph ph-frame-corners'"></i>
         <span class="hidden sm:inline">画板</span>
+      </router-link>
+
+      <!-- 任务中心（TASK-05）：所有会话和画板任务的真实状态 -->
+      <router-link
+        to="/tasks"
+        class="relative flex-1 sm:flex-initial px-2 sm:px-5 py-2.5 rounded-full text-sm font-medium transition-colors duration-300 flex items-center justify-center gap-2 no-underline whitespace-nowrap"
+        :class="$route.name === 'tasks' ? 'text-brand-700 bg-brand-50' : 'text-ink-500 hover:text-ink-900 bg-transparent hover:bg-stone-50'"
+      >
+        <i class="text-xl sm:text-lg" :class="$route.name === 'tasks' ? 'ph-fill ph-list-checks' : 'ph ph-list-checks'"></i>
+        <span class="hidden sm:inline">任务</span>
+        <span v-if="activeTaskCount > 0" class="absolute top-1.5 right-1 sm:top-2 sm:right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-brand-500 text-white text-[10px] font-semibold flex items-center justify-center" data-testid="active-task-badge">{{ activeTaskCount > 99 ? '99+' : activeTaskCount }}</span>
       </router-link>
 
       <button
@@ -196,6 +207,24 @@ window.fetch = async (...args) => {
   }
   return res
 }
+
+// ---- 任务中心角标（TASK-05）：进行中的任务数，来自任务记录（实时事件 task_updated + 定时读取） ----
+const activeTaskCount = ref(0)
+let taskCountTimer = null
+let taskCountRefreshTimer = null
+async function fetchActiveTaskCount() {
+  try {
+    const r = await fetch(`${API}/api/tasks?status=active&limit=1`)
+    const d = await r.json()
+    if (d.success) activeTaskCount.value = typeof d.total === 'number' ? d.total : 0
+  } catch {}
+}
+// 任务状态变化的事件可能很密（每一步都会发）：合并成每半秒最多读一次
+function scheduleTaskCountRefresh() {
+  clearTimeout(taskCountRefreshTimer)
+  taskCountRefreshTimer = setTimeout(fetchActiveTaskCount, 500)
+}
+taskCountTimer = setInterval(fetchActiveTaskCount, 15000)
 
 // ---- App State ----
 
@@ -330,6 +359,9 @@ function connectWs() {
           appendLogText(data.logs, controlLogLines)
         } else if (data.type === 'shell_logs' && data.logs) {
           appendLogText(data.logs, shellLogLines)
+        } else if (data.type === 'task_updated' && data.task) {
+          // 新的 WebSocket 消息类型：任务状态变化，按服务端的总数刷新角标
+          scheduleTaskCountRefresh()
         }
       } catch {}
     })
@@ -378,8 +410,11 @@ onMounted(async () => {
   }
 })
 
+onMounted(() => { fetchActiveTaskCount() })
 onUnmounted(() => {
   if (ws) ws.close()
   stopResize()
+  clearInterval(taskCountTimer)
+  clearTimeout(taskCountRefreshTimer)
 })
 </script>

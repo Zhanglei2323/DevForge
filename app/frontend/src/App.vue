@@ -5,10 +5,10 @@
       <p class="auth-hint">加载中...</p>
     </div>
 
-    <!-- Login -->
+    <!-- 登录（可选的应用级登录：只在设置了 APP_AUTH_USERNAME / APP_AUTH_PASSWORD 时出现；打开页面不再需要控制台密码） -->
     <div v-else-if="needLogin" class="auth-center">
       <form @submit.prevent="handleLogin" class="auth-form">
-        <h1 class="auth-title">Digital Avatar</h1>
+        <h1 class="auth-title">DevForge</h1>
         <div class="auth-field">
           <label>用户名</label>
           <input v-model="loginForm.username" type="text" autocomplete="username" />
@@ -21,6 +21,32 @@
         <button type="submit" :disabled="loginLoading" class="auth-btn">
           {{ loginLoading ? '登录中...' : '登录' }}
         </button>
+      </form>
+    </div>
+
+    <!-- 页面访问密码（在控制台给这个应用单独设置了访问密码时出现） -->
+    <div v-else-if="accessGate && accessGate.unavailable" class="auth-center">
+      <form class="auth-form" @submit.prevent="checkPageAccess">
+        <h1 class="auth-title">暂时无法打开</h1>
+        <p class="auth-hint">访问策略暂时不可用，请稍后重试。</p>
+        <button type="submit" class="auth-btn">重试</button>
+      </form>
+    </div>
+    <div v-else-if="accessGate" class="auth-center">
+      <form @submit.prevent="handleAccess" class="auth-form">
+        <h1 class="auth-title">需要访问密码</h1>
+        <p class="auth-hint access-route">{{ accessGate.route }}</p>
+        <template v-if="!accessGate.locked">
+          <div class="auth-field">
+            <label>访问密码</label>
+            <input v-model="accessForm.password" type="password" autocomplete="current-password" />
+          </div>
+          <button type="submit" :disabled="accessLoading" class="auth-btn">
+            {{ accessLoading ? '验证中...' : '进入' }}
+          </button>
+        </template>
+        <p v-else class="auth-hint">这个应用升级前依靠控制台登录保护。请先在 DevForge 控制台为它设置访问密码，或关闭保护。</p>
+        <p v-if="accessError" class="auth-error">{{ accessError }}</p>
       </form>
     </div>
 
@@ -125,14 +151,69 @@ async function handleLogin() {
 const _origFetch = window.fetch
 window.fetch = async (...args) => {
   const res = await _origFetch(...args)
-  if (res.status === 401 && !(args[0] + '').includes('/api/auth/')) {
+  // 访问密码不正确时 /api/page-access/verify 也返回 401，那不是"未登录"
+  if (res.status === 401 && !(args[0] + '').includes('/api/auth/') && !(args[0] + '').includes('/api/page-access/')) {
     needLogin.value = true
   }
   return res
 }
 
-onMounted(() => {
-  checkAuth()
+// ---- 页面访问密码（DEV / PROD 独立访问）----
+// 控制台可以给某个应用（页面路由）单独设置访问密码。这里在打开页面前问一下后端：需要密码就先显示输入框
+const accessGate = ref(null)          // null = 不需要；{ route, locked } = 需要访问密码；{ unavailable: true } = 访问策略暂不可用
+const accessForm = ref({ password: '' })
+const accessError = ref('')
+const accessLoading = ref(false)
+
+async function checkPageAccess() {
+  try {
+    const r = await fetch(`/api/page-access/status?route=${encodeURIComponent(route.path)}`)
+    if (!r.ok) throw new Error(String(r.status))
+    const d = await r.json()
+    if (d.connected && !d.available) accessGate.value = { unavailable: true }
+    else if (d.protected && !d.authenticated) accessGate.value = { route: d.route, locked: !!d.locked }
+    else accessGate.value = null
+  } catch {
+    // 后端暂时没有响应（开发模式下改动后端代码时会短暂重启）：不拦，稍后路由变化时会再判断。
+    // 生产环境下后端自己也会拦截（routes/page-access.js），不依赖这里
+    accessGate.value = null
+  }
+}
+
+async function handleAccess() {
+  if (!accessGate.value) return
+  accessLoading.value = true
+  accessError.value = ''
+  try {
+    const r = await fetch('/api/page-access/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ route: accessGate.value.route, password: accessForm.value.password })
+    })
+    const d = await r.json()
+    if (d.success) {
+      accessForm.value.password = ''
+      accessGate.value = null
+    } else {
+      accessError.value = d.error || '访问密码不正确'
+    }
+  } catch {
+    accessError.value = '网络错误'
+  } finally {
+    accessLoading.value = false
+  }
+}
+
+// 页面内跳转（例如从一个应用进入另一个受保护的应用）时重新判断
+watch(() => route.path, () => {
+  if (authLoading.value) return
+  accessError.value = ''
+  checkPageAccess()
+})
+
+onMounted(async () => {
+  await checkAuth()
+  checkPageAccess()
 
   // 智创模式: ?cocreate=1 时激活 DOM Inspector
   const params = new URLSearchParams(window.location.search)
@@ -196,6 +277,7 @@ body { font-family: 'Inter', sans-serif; background: #fafafa; color: #1a1a1a; }
 .app-shell { min-height: 100vh; }
 .auth-center { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
 .auth-hint { color: #999; font-size: 14px; }
+.auth-route { text-align: center; word-break: break-all; }
 .auth-form { width: 100%; max-width: 360px; }
 .auth-title { text-align: center; font-size: 22px; font-weight: 700; margin-bottom: 32px; }
 .auth-field { margin-bottom: 16px; }

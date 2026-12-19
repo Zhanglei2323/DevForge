@@ -2,10 +2,11 @@
 # =============================================================================
 #  安全测试用的隔离实例
 #
-#  用指定镜像启动一个独立的控制服务容器，供 security_test.py、stability_test.py 使用：
+#  用指定镜像启动一个独立的控制服务容器，供 security_test.py、stability_test.py、task05_lab_test.py 使用：
 #    - 不挂载 docker.sock，不加入项目的 compose 网络 —— 管理不到任何真实容器
 #    - 四个数据目录都是 tmpfs（容器删除即消失），里面没有任何真实数据
 #    - 使用随机生成的测试账号，只写在 deploy/.run/security-lab.env（权限 600）
+#    - 内部令牌是固定的测试值 lab-internal-token（TASK-05：应用容器查询页面访问保护用）
 #    - 端口只绑定 127.0.0.1
 #
 #  涉及删除和覆盖文件的用例只能在这个实例上跑，不要对正式实例跑。
@@ -17,11 +18,15 @@
 #          任务由替身按剧本执行，不调用模型
 #    bash deploy/tests/security-lab.sh status
 #    bash deploy/tests/security-lab.sh stop             保存日志到 deploy/.run/ 后删除容器
+#  可选环境变量：
+#    SECURITY_LAB_PORT      端口（默认 42690）
+#    SECURITY_LAB_DATA_MB   数据目录 tmpfs 的大小，默认 64（MB）；要灌入较多测试数据时调大
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 NAME=self-system-security-lab
 PORT=${SECURITY_LAB_PORT:-42690}
+DATA_MB=${SECURITY_LAB_DATA_MB:-64}
 RUN_DIR="$ROOT/deploy/.run"
 ENV_FILE="$RUN_DIR/security-lab.env"
 
@@ -54,9 +59,10 @@ case "${1:-}" in
         --tmpfs /app/app:rw,size=64m,mode=1777 \
         --tmpfs /app/.claude:rw,size=16m \
         --tmpfs /home/claude/.claude:rw,size=16m \
-        --tmpfs /app/data:rw,size=64m,mode=1777 \
+        --tmpfs /app/data:rw,size=${DATA_MB}m,mode=1777 \
         -e AUTH_USERNAME=sslab \
         -e "AUTH_PASSWORD=$(awk -F= '$1=="AUTH_PASSWORD"{print $2}' "$ENV_FILE")" \
+        -e INTERNAL_API_TOKEN=lab-internal-token \
         -e APP_CONTAINER_NAME=security-lab-no-such-container \
         -e APP_PROD_CONTAINER_NAME=security-lab-no-such-container \
         -e GIT_AUTO_PUSH=false \
@@ -93,7 +99,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    sed -n '2,18p' "$0" | sed 's/^#  \{0,1\}//'
+    sed -n '2,24p' "$0" | sed 's/^#  \{0,1\}//'
     exit 2
     ;;
 esac

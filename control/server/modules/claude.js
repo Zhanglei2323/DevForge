@@ -8,6 +8,8 @@ import { getSkillsForPrompt, getSkill } from './skills.js';
 import { sqliteDb } from './sqlite.js';
 import { createTextBlockJoiner } from '../helpers/text-blocks.js';
 import { listSessionProcesses, reclaimProcesses, trackTaskProcesses, withTaskLauncher } from '../helpers/task-processes.js';
+import { resolveModelRuntime } from './model-profiles.js';
+import { createRuntimeSettingsFile } from '../helpers/model-runtime-file.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -80,17 +82,32 @@ export async function checkClaudeCode() {
  * 执行 Claude Code CLI（底层方法）
  * prompt 写入临时文件，-p 参数只传短指令引用该文件，避免命令行参数超过 ARG_MAX 限制（E2BIG）
  * sessionId 非空时使用 --resume 恢复会话上下文
+ * runtime（TASK-05 多模型配置）：这次任务使用的模型配置 { profileId, model, env }。不传时按会话解析
+ * （modules/model-profiles.js：会话选定的配置 → 默认配置 → 没有配置时沿用原来的取值方式）。
+ * CLI 的启动方式、参数顺序、输出解析都不变，有模型配置时只是多一个 --settings <本次任务的临时配置文件>。
  */
-function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
+function runClaude(prompt, projectRoot, conversationId, sessionId = null, runtime = null) {
   return new Promise((res, reject) => {
-    let model = process.env.CLAUDE_MODEL || 'opus';
+    let model;
+    let rt;
     try {
-      const row = sqliteDb.prepare("SELECT value FROM settings WHERE key = 'claudeConfig'").get();
-      if (row) {
-        const config = JSON.parse(row.value);
-        if (config.model) model = config.model;
+      rt = resolveModelRuntime(conversationId, runtime);
+      if (rt.profileId) {
+        model = rt.model;
+      } else {
+        model = process.env.CLAUDE_MODEL || 'opus';
+        try {
+          const row = sqliteDb.prepare("SELECT value FROM settings WHERE key = 'claudeConfig'").get();
+          if (row) {
+            const config = JSON.parse(row.value);
+            if (config.model) model = config.model;
+          }
+        } catch {}
       }
-    } catch {}
+    } catch (e) {
+      // 模型配置不可用（例如脚本类提供商不是当前生效的那一份）：任务不启动，把原因原样交给调用方
+      return reject(Object.assign(e, { notResumeFailure: true }));
+    }
 
     // 将 prompt 写入临时文件，避免命令行参数过长导致 E2BIG
     const promptDir = pathResolve(projectRoot, 'app', 'temp', conversationId || 'default');
@@ -121,6 +138,22 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
       spawnOpts.gid = CLAUDE_GID;
       spawnEnv.HOME = '/home/claude';
       spawnEnv.USER = 'claude';
+    }
+
+    // 配置随任务走：并发任务各用各的密钥和模型，不经过共享的全局配置；任务开始后修改配置不影响它。
+    // 含密钥的临时文件放在最后一步生成 —— 前面任何一步出错都不会把它留在磁盘上
+    let settingsFile = null;   // 本次任务的模型配置文件（CLI 退出后删除）；沿用全局配置时为 null
+    if (rt.profileId) {
+      try {
+        settingsFile = createRuntimeSettingsFile(rt.env, CLAUDE_UID !== null ? { uid: CLAUDE_UID, gid: CLAUDE_GID } : null);
+      } catch (e) {
+        settingsFile = null;
+      }
+      if (!settingsFile) {
+        try { unlinkSync(promptFile); } catch {}
+        return reject(Object.assign(new Error('写入本次任务的模型配置文件失败'), { notResumeFailure: true }));
+      }
+      claudeArgs.push('--settings', settingsFile.path);
     }
 
     // 经由启动器启动（见 helpers/task-processes.js）：CLI 成为"收养孤儿的进程"，任务里启动的进程即使变成孤儿
@@ -197,6 +230,8 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
 
     // CLI 退出后（正常结束、被取消、异常退出都一样），回收这次任务里启动的、还在运行的进程
     claude.on('exit', () => {
+      // CLI 已退出：本次任务的模型配置文件（含密钥）立即删除
+      if (settingsFile) settingsFile.cleanup();
       try {
         const tracked = tracker ? (tracker.stop(), tracker.alive()) : [];
         const leftovers = new Map(tracked.map(p => [p.pid, p]));
@@ -209,6 +244,7 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
 
     claude.on('close', (code) => {
       try { unlinkSync(promptFile); } catch {}
+      if (settingsFile) settingsFile.cleanup();
       activeProcesses.delete(conversationId);
 
       // 处理行缓冲中剩余的数据
@@ -230,6 +266,7 @@ function runClaude(prompt, projectRoot, conversationId, sessionId = null) {
 
     claude.on('error', (error) => {
       try { unlinkSync(promptFile); } catch {}
+      if (settingsFile) settingsFile.cleanup();
       activeProcesses.delete(conversationId);
       reject(new Error(`启动 Claude Code 失败: ${error.message}`));
     });
@@ -372,7 +409,7 @@ ${appList}
     prompt = dynamicParts.join('\n');
   } else {
     // ===== 新会话：完整系统提示 =====
-    prompt = `你是一个"数字渐进式分身"平台的 AI 助手，帮助用户构建和扩展他们的应用。
+    prompt = `你是 DevForge 平台的 AI 助手，帮助用户构建和扩展他们的应用。
 
 【项目结构说明】
 当前工作目录下有两个子目录：
@@ -524,18 +561,18 @@ ${requirement}
     }
     \`\`\`
 
-20. 【每个应用自带登录鉴权】每个新创建的页面必须包含简单的页面级登录鉴权：
-    - 在 index.vue 中添加登录遮罩层（login overlay），包裹主内容
-    - 使用 composables/useAuth.js 管理鉴权状态（localStorage key: \`app_auth_\${路由路径}\`）
-    - 预设用户名: '${appAuthUser}'，密码: '${appAuthPass}'（硬编码在 composable 中，后续可改为后端验证）
-    - 登录成功后隐藏遮罩层，显示主内容
-    - 在页面右上角提供一个小按钮可以登出（清除 localStorage 并重新显示登录遮罩）
-    - 此为页面级鉴权，独立于平台全局鉴权
+20. 【登录鉴权：按需添加，默认不加】新页面默认不要添加登录遮罩，也不要把账号密码写进页面代码 ——
+    页面谁能打开由平台负责（控制台可以给每个应用单独设置"访问密码"，不需要写进代码）。
+    只有当用户在需求里明确要求登录、账号体系或权限控制时才实现，并按"应用自己的业务鉴权"来做：
+    - 账号和密码的校验放在后端（app/server/）完成，不要在前端代码里硬编码账号密码
+    - 登录状态用后端签发的会话（HttpOnly Cookie），不要只存在 localStorage 里
+    - 需要登录时在 index.vue 用登录遮罩层（login overlay）包裹主内容，登录成功后显示主内容，右上角提供登出按钮
     - 登录表单样式要简洁美观，居中显示，与页面整体风格一致
+    - 已有页面的登录功能属于应用业务鉴权：除非用户明确要求，不要删除或改动
 21. 【输出格式标记】完成页面创建/修改后，在回复末尾输出以下标记供系统解析：
     [PAGE_INFO] route: /xxx title: 页面标题 type: web|electron|capacitor|miniprogram [/PAGE_INFO]
     type 字段必填，根据第 15 条判断结果填写。
-    如果创建了新页面，还需输出鉴权信息：
+    如果新页面按用户要求实现了登录，并且使用了固定的预设账号（用户名: '${appAuthUser}'，密码: '${appAuthPass}'），还需输出：
     [AUTH_INFO] route: /xxx username: ${appAuthUser} password: ${appAuthPass} [/AUTH_INFO]
     如果生成了文件：[FILE_INFO] path: xxx name: xxx type: xxx size: xxx [/FILE_INFO]
     如果是纯文本回复（不涉及代码修改）：[RESPONSE] 回复内容 [/RESPONSE]

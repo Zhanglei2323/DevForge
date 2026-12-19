@@ -1,41 +1,46 @@
 <template>
-  <div @click="$emit('preview', page)" class="bg-paper border border-stone-200 p-6 rounded-3xl hover:border-stone-300 hover:shadow-float transition-all duration-400 group flex flex-col h-full relative cursor-pointer">
-    <div class="flex items-center justify-between mb-4">
+  <div @click="$emit('action', 'preview', page)" class="bg-paper border border-stone-200 p-6 rounded-3xl hover:border-stone-300 hover:shadow-float transition-all duration-400 group flex flex-col h-full relative cursor-pointer" data-testid="page-card">
+    <div class="flex items-center justify-between mb-2">
       <h3 class="font-serif font-bold text-ink-900 text-xl truncate pr-2 group-hover:text-brand-700 transition-colors">{{ page.title }}</h3>
       <div class="w-2.5 h-2.5 rounded-full shrink-0" :class="statusDotClass" :title="page.status"></div>
     </div>
 
-    <p v-if="page.description" class="text-ink-500 text-sm leading-relaxed mb-8 flex-1">{{ page.description }}</p>
+    <!-- 标记：所属项目、访问密码、应用自己的页面内登录 -->
+    <div v-if="projectName || page.hasAccessPassword || page.accessLocked || page.hasAuthPassword" class="flex flex-wrap items-center gap-1.5 mb-3">
+      <span v-if="projectName" class="badge bg-stone-100 text-ink-600 border-stone-200 max-w-[9rem]" :title="`所属项目：${projectName}`">
+        <i class="ph ph-folder text-xs"></i><span class="truncate">{{ projectName }}</span>
+      </span>
+      <span v-if="page.accessLocked" class="badge bg-amber-50 text-amber-700 border-amber-200" title="升级前依靠控制台登录保护，现已锁住：请设置访问密码或关闭保护">
+        <i class="ph ph-lock-key text-xs"></i>待处理
+      </span>
+      <span v-else-if="page.hasAccessPassword" class="badge bg-brand-50 text-brand-700 border-brand-100" title="已设置访问密码：访客打开页面需要输入">
+        <i class="ph ph-key text-xs"></i>访问密码
+      </span>
+      <span v-if="page.hasAuthPassword" class="badge bg-stone-100 text-ink-500 border-stone-200" title="应用内有自己的登录（模型生成），由应用代码负责">
+        <i class="ph ph-user-circle text-xs"></i>页面内登录
+      </span>
+    </div>
 
-    <div class="flex items-center justify-between mt-auto">
-      <div class="flex items-center gap-2">
-        <span class="text-xs font-mono text-ink-400 bg-surface px-2.5 py-1 rounded-md border border-stone-100">{{ page.route_path }}</span>
-      </div>
-      <div class="flex gap-1">
-        <button @click.stop="$emit('cocreate', page)" class="w-8 h-8 rounded-full flex items-center justify-center transition-colors text-ink-400 hover:text-violet-500 hover:bg-violet-50 " title="智创会议">
-          <i class="ph ph-users-three"></i>
+    <p v-if="page.description" class="text-ink-500 text-sm leading-relaxed flex-1">{{ page.description }}</p>
+    <div v-else class="flex-1"></div>
+
+    <div class="flex items-center justify-between gap-2 mt-auto pt-4">
+      <span class="text-xs font-mono text-ink-400 bg-surface px-2.5 py-1 rounded-md border border-stone-100 truncate">{{ page.route_path }}</span>
+      <div class="flex gap-1 shrink-0" @click.stop>
+        <!-- 可视化编辑：在开发页面里选中元素，告诉 AI 要怎么改 -->
+        <button @click="$emit('action', 'visual-edit', page)" class="card-btn hover:text-violet-500" title="可视化编辑：在开发页面里选中元素，告诉 AI 要怎么改">
+          <i class="ph ph-cursor-click"></i>
         </button>
-        <button @click.stop="$emit('pwaSettings', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-400 hover:text-brand-500 hover:bg-brand-50 transition-colors " title="PWA 设置">
-          <i class="ph ph-device-mobile"></i>
-        </button>
-        <button @click.stop="$emit('shellDebug', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-400 hover:text-purple-500 hover:bg-purple-50 transition-colors " title="Shell 调试（远程 Electron）">
-          <i class="ph ph-desktop-tower"></i>
-        </button>
-        <button @click.stop="$emit('exportPage', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-400 hover:text-blue-500 hover:bg-blue-50 transition-colors " title="导出为独立容器">
-          <i class="ph ph-package"></i>
-        </button>
-        <button @click.stop="$emit('delete', page.id)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-400 hover:text-red-500 hover:bg-red-50 transition-colors " title="删除">
-          <i class="ph ph-trash"></i>
-        </button>
-        <button @click.stop="$emit('preview', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-700 bg-surface border border-stone-200 hover:bg-paper hover:shadow-sm hover:border-stone-300 transition-all" title="预览">
+        <button @click="$emit('action', 'preview', page)" class="card-btn" title="预览">
           <i class="ph ph-eye"></i>
         </button>
-        <button @click.stop="$emit('open', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-ink-700 bg-surface border border-stone-200 hover:bg-paper hover:shadow-sm hover:border-stone-300 transition-all" title="新窗口打开（开发）">
+        <button @click="$emit('action', 'open', page)" class="card-btn" title="新窗口打开（开发）">
           <i class="ph ph-arrow-up-right"></i>
         </button>
-        <button v-if="prodAvailable" @click.stop="$emit('openProd', page)" class="w-8 h-8 rounded-full flex items-center justify-center text-emerald-600 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 hover:shadow-sm hover:border-emerald-300 transition-all" title="新窗口打开（生产）">
+        <button v-if="prodAvailable" @click="$emit('action', 'openProd', page)" class="card-btn text-emerald-600 bg-emerald-50 border-emerald-200 hover:bg-emerald-100" title="新窗口打开（生产）">
           <i class="ph ph-rocket-launch"></i>
         </button>
+        <PageMenu :page="page" :projects="projects" @action="(action, p, payload) => $emit('action', action, p, payload)" />
       </div>
     </div>
   </div>
@@ -43,9 +48,20 @@
 
 <script setup>
 import { computed } from 'vue'
+import PageMenu from './PageMenu.vue'
 
-const props = defineProps({ page: Object, prodAvailable: { type: Boolean, default: false } })
-defineEmits(['open', 'openProd', 'delete', 'preview', 'cocreate', 'pwaSettings', 'exportPage', 'shellDebug'])
+const props = defineProps({
+  page: Object,
+  prodAvailable: { type: Boolean, default: false },
+  projects: { type: Array, default: () => [] }
+})
+defineEmits(['action'])
+
+const projectName = computed(() => {
+  if (!props.page?.app_project_id) return ''
+  const project = (props.projects || []).find((p) => p.id === props.page.app_project_id)
+  return project ? project.name : ''
+})
 
 const statusDotClass = computed(() => {
   if (props.page.status === 'active') return 'bg-emerald-500'
@@ -53,3 +69,31 @@ const statusDotClass = computed(() => {
   return 'bg-stone-300'
 })
 </script>
+
+<style scoped>
+.card-btn {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  color: #44403c;
+  background-color: #fafaf9;
+  border: 1px solid #e7e5e4;
+  transition: color 0.15s, background-color 0.15s, box-shadow 0.15s, border-color 0.15s;
+}
+.card-btn:hover { background-color: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); border-color: #d6d3d1; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border-width: 1px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+</style>

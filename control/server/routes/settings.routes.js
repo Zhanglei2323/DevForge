@@ -1,12 +1,13 @@
+import { httpStatusOf } from '../helpers/http-status.js';
 import express from 'express';
-import { resolve as pathResolve, dirname, join as pathJoin } from 'path';
-import { readFileSync, existsSync, mkdirSync, copyFileSync, chownSync } from 'fs';
-import { writeFile as fsWriteFile } from 'fs/promises';
+import { resolve as pathResolve, dirname } from 'path';
+import { readFileSync, existsSync } from 'fs';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
-import { homedir } from 'os';
 import { sqliteDb } from '../modules/sqlite.js';
 import { redactSecrets } from '../helpers/redact.js';
+import {
+  getDefaultProfile, createProfile, updateProfile, deleteProfile, setProfileEnabled, countProfileUsage, scrubDetail
+} from '../modules/model-profiles.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const router = express.Router();
@@ -100,127 +101,36 @@ router.post('/api/settings', async (req, res) => {
   }
 });
 
-// ==================== Claude Code 配置 API ====================
-
-// 提供商对应的 Claude CLI env 配置
-const PROVIDER_ENV_MAP = {
-  anthropic: (config) => {
-    const env = {
-      ANTHROPIC_API_KEY: config.apiKey,
-      ANTHROPIC_MODEL: config.model || 'claude-sonnet-4-20250514'
-    };
-    if (config.baseUrl) env.ANTHROPIC_BASE_URL = config.baseUrl;
-    return env;
-  },
-  qwen: (config) => ({
-    ANTHROPIC_AUTH_TOKEN: config.apiKey,
-    ANTHROPIC_BASE_URL: 'https://coding.dashscope.aliyuncs.com/apps/anthropic',
-    ANTHROPIC_MODEL: config.model || 'qwen3.5-plus'
-  }),
-  minimax: (config) => ({
-    ANTHROPIC_BASE_URL: 'https://api.minimaxi.com/anthropic',
-    ANTHROPIC_AUTH_TOKEN: config.apiKey,
-    API_TIMEOUT_MS: '3000000',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1,
-    ANTHROPIC_MODEL: 'MiniMax-M2.5',
-    ANTHROPIC_SMALL_FAST_MODEL: 'MiniMax-M2.5',
-    ANTHROPIC_DEFAULT_SONNET_MODEL: 'MiniMax-M2.5',
-    ANTHROPIC_DEFAULT_OPUS_MODEL: 'MiniMax-M2.5',
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'MiniMax-M2.5'
-  })
-};
+// ==================== Claude Code 配置 API（兼容旧接口） ====================
+// 模型配置从 TASK-05 起是多份独立的配置（modules/model-profiles.js）。
+// 下面三个接口保留原有的地址和返回结构，读写的是其中的"默认配置"：旧版界面、脚本，以及回滚后的旧代码不受影响。
+// 密钥的写入和脱敏规则都在 model-profiles.js 里，这里不直接碰密钥。
 
 function maskKey(key) {
   if (!key || key.length <= 4) return key ? '****' : '';
   return '****' + key.slice(-4);
 }
 
-// 获取 claude 用户的 home 目录（Docker 环境）
-function getClaudeUserHome() {
+router.get('/api/settings/claude-config', (req, res) => {
   try {
-    const uid = parseInt(execSync('id -u claude', { encoding: 'utf-8', shell: '/bin/sh' }).trim());
-    return { home: '/home/claude', uid, gid: parseInt(execSync('id -g claude', { encoding: 'utf-8', shell: '/bin/sh' }).trim()) };
-  } catch {
-    return null;
+    const def = getDefaultProfile();
+    if (!def) return res.json({ success: true, data: null });
+    res.json({
+      success: true,
+      data: {
+        provider: def.provider,
+        apiKey: maskKey(def.apiKey),
+        hasApiKey: !!def.apiKey,
+        model: def.model,
+        baseUrl: def.baseUrl,
+        proxyUrl: def.proxyUrl,
+        proxyKey: maskKey(def.proxyKey),
+        hasProxyKey: !!def.proxyKey
+      }
+    });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
   }
-}
-
-// 写入 Claude CLI 配置文件
-async function writeClaudeCliConfig(envBlock) {
-  const rootHome = homedir();
-
-  // 写 ~/.claude.json (hasCompletedOnboarding)
-  const claudeJsonPath = pathJoin(rootHome, '.claude.json');
-  let claudeJson = {};
-  try { if (existsSync(claudeJsonPath)) claudeJson = JSON.parse(readFileSync(claudeJsonPath, 'utf8')); } catch {}
-  claudeJson.hasCompletedOnboarding = true;
-  await fsWriteFile(claudeJsonPath, JSON.stringify(claudeJson, null, 2), 'utf8');
-
-  // 写 ~/.claude/settings.json (env 块)
-  const claudeDir = pathJoin(rootHome, '.claude');
-  if (!existsSync(claudeDir)) mkdirSync(claudeDir, { recursive: true });
-  const claudeSettingsPath = pathJoin(claudeDir, 'settings.json');
-  let claudeSettings = {};
-  try { if (existsSync(claudeSettingsPath)) claudeSettings = JSON.parse(readFileSync(claudeSettingsPath, 'utf8')); } catch {}
-  claudeSettings.env = envBlock;
-  await fsWriteFile(claudeSettingsPath, JSON.stringify(claudeSettings, null, 2), 'utf8');
-
-  // 复制到 claude 用户（Docker 环境中 Claude CLI 以非 root 用户运行）
-  const claudeUser = getClaudeUserHome();
-  if (claudeUser) {
-    const userClaudeDir = pathJoin(claudeUser.home, '.claude');
-    if (!existsSync(userClaudeDir)) mkdirSync(userClaudeDir, { recursive: true });
-    copyFileSync(claudeJsonPath, pathJoin(claudeUser.home, '.claude.json'));
-    copyFileSync(claudeSettingsPath, pathJoin(userClaudeDir, 'settings.json'));
-    try {
-      chownSync(pathJoin(claudeUser.home, '.claude.json'), claudeUser.uid, claudeUser.gid);
-      chownSync(userClaudeDir, claudeUser.uid, claudeUser.gid);
-      chownSync(pathJoin(userClaudeDir, 'settings.json'), claudeUser.uid, claudeUser.gid);
-    } catch {}
-  }
-}
-
-// 执行外部配置脚本（智谱 / 代理模式）
-async function execSetupScript(provider, config) {
-  const claudeUser = getClaudeUserHome();
-  if (provider === 'zhipu') {
-    execSync(
-      `curl -sO "https://cdn.bigmodel.cn/install/claude_code_env.sh" && echo "${config.apiKey}" | bash ./claude_code_env.sh && rm -f ./claude_code_env.sh`,
-      { encoding: 'utf-8', shell: '/bin/sh', cwd: '/tmp', timeout: 30000 }
-    );
-  } else if (provider === 'proxy') {
-    execSync(
-      `curl -s ${config.proxyUrl}/setup-claude-code.sh | bash -s -- --url ${config.proxyUrl} --key ${config.proxyKey}`,
-      { encoding: 'utf-8', shell: '/bin/sh', cwd: '/tmp', timeout: 30000 }
-    );
-  }
-  // 复制到 claude 用户
-  if (claudeUser) {
-    try {
-      execSync(`cp -r /root/.claude /home/claude/.claude 2>/dev/null; cp /root/.claude.json /home/claude/.claude.json 2>/dev/null; chown -R claude:claude /home/claude`, { shell: '/bin/sh' });
-    } catch {}
-  }
-}
-
-router.get('/api/settings/claude-config', async (req, res) => {
-  const settings = await readSettings();
-  const config = settings.claudeConfig;
-  if (!config || !config.provider) {
-    return res.json({ success: true, data: null });
-  }
-  res.json({
-    success: true,
-    data: {
-      provider: config.provider,
-      apiKey: maskKey(config.apiKey),
-      hasApiKey: !!config.apiKey,
-      model: config.model || '',
-      baseUrl: config.baseUrl || '',
-      proxyUrl: config.proxyUrl || '',
-      proxyKey: maskKey(config.proxyKey),
-      hasProxyKey: !!config.proxyKey
-    }
-  });
 });
 
 router.post('/api/settings/claude-config', async (req, res) => {
@@ -228,45 +138,34 @@ router.post('/api/settings/claude-config', async (req, res) => {
     const { provider, apiKey, model, baseUrl, proxyUrl, proxyKey } = req.body;
     if (!provider) return res.status(400).json({ success: false, error: '请选择提供商' });
 
-    // 合并：如果前端没发送 key（mask 值），保留原有 key
-    const current = await readSettings();
-    const oldConfig = current.claudeConfig || {};
-    const newConfig = {
-      provider,
-      apiKey: (apiKey && !apiKey.startsWith('****')) ? apiKey : oldConfig.apiKey || '',
-      model: model || '',
-      baseUrl: baseUrl || '',
-      proxyUrl: proxyUrl || '',
-      proxyKey: (proxyKey && !proxyKey.startsWith('****')) ? proxyKey : oldConfig.proxyKey || ''
-    };
-
-    // 保存到数据库
-    await writeSetting('claudeConfig', newConfig);
-
-    // 写入 Claude CLI 配置
-    if (provider === 'zhipu' || provider === 'proxy') {
-      await execSetupScript(provider, newConfig);
-    } else if (PROVIDER_ENV_MAP[provider]) {
-      const envBlock = PROVIDER_ENV_MAP[provider](newConfig);
-      await writeClaudeCliConfig(envBlock);
-    }
+    // 合并规则不变：前端没发送密钥（或发来的是掩码）时保留原密钥
+    const payload = { provider, apiKey, model, baseUrl, proxyUrl, proxyKey };
+    const def = getDefaultProfile();
+    if (def) await updateProfile(def.id, payload);
+    else await createProfile({ ...payload, name: '默认配置' });
 
     res.json({ success: true });
   } catch (e) {
-    console.error('[Settings] Claude 配置保存失败:', e.message);
-    res.status(500).json({ success: false, error: e.message });
+    // 配置文件 / 安装脚本的报错里可能带着命令原文（含密钥），抹掉后再记录和返回
+    console.error('[Settings] Claude 配置保存失败:', scrubDetail(e.message));
+    res.status(httpStatusOf(e)).json({ success: false, error: scrubDetail(e.message) });
   }
 });
 
 router.delete('/api/settings/claude-config', async (req, res) => {
   try {
-    sqliteDb.prepare('DELETE FROM settings WHERE key = ?').run('claudeConfig');
+    const def = getDefaultProfile();
+    if (def) {
+      // 有会话在用时保留这份配置（会话历史要能对上当时用的模型），只停用它并取消默认
+      if (countProfileUsage(def.id) > 0) await setProfileEnabled(def.id, false);
+      else await deleteProfile(def.id);
+    }
     res.json({ success: true });
   } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
+    console.error('[Settings] Claude 配置清除失败:', scrubDetail(e.message));
+    res.status(httpStatusOf(e)).json({ success: false, error: scrubDetail(e.message) });
   }
 });
-
 // ==================== LLM 配置 API ====================
 
 router.get('/api/settings/llm-config', async (req, res) => {
