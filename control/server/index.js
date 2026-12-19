@@ -8,7 +8,7 @@ import { setupWebSocket, broadcast, getClientCount } from './modules/websocket.j
 import { getAppLogsSince, getControlLogsSince } from './modules/process.js';
 import { startHeartbeatChecker } from './modules/heartbeat.js';
 import { initGitRepo } from './modules/git.js';
-import { authMiddleware, hasValidSession, isAuthEnabled } from './modules/auth.js';
+import { authMiddleware, hasValidSession, isAuthEnabled, parseCookie, isAllowedOrigin } from './modules/auth.js';
 import { initLlmConfig, isLlmConfigured } from './modules/llm.js';
 import { exportProxyMiddleware } from './modules/export.js';
 // TASK-05（DevForge）：数据库扩展与启动恢复
@@ -167,7 +167,8 @@ const shellDebugWss = new ShellWss({ noServer: true });
 server.on('upgrade', (req, socket, head) => {
   if (req.url === '/shell-debug-ws') {
     // 中继只对已登录的连接开放（Cookie 或 Authorization: Bearer），判断方式与 HTTP 接口一致；中继本身不变
-    if (isAuthEnabled() && !hasValidSession(req.headers)) {
+    // S9 收尾：靠 Cookie 登录的连接还必须来自控制台页面自己（同一个站点下的应用页面也能带着 Cookie 连上来）
+    if (isAuthEnabled() && (!hasValidSession(req.headers) || (parseCookie(req.headers) && !isAllowedOrigin(req.headers)))) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
       socket.destroy();
       return;

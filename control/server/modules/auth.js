@@ -60,6 +60,41 @@ export function hasValidSession(headers) {
   return validateSession(token);
 }
 
+// ---- 请求来源校验（S9 收尾，TASK-06）----
+// 登录 Cookie 是 SameSite=Lax：同一个站点下的其他来源（例如应用容器里的页面，只是端口或子域名不同）发来的请求
+// 也会带上它，而浏览器既不拦截"简单请求"（表单、text/plain 的 POST），也不对 WebSocket 握手做跨域限制。
+// 浏览器会在这类请求里带上 Sec-Fetch-Site / Origin，据此认出"不是控制台页面自己发出的请求"。
+// 只对靠 Cookie 登录的写请求和 WebSocket 握手生效；靠 Bearer 令牌的接口调用、容器之间的内部调用不受影响。
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+// 控制台对外的主机名（含端口）。放在反向代理后面时，浏览器地址栏里的是代理转发过来的那个主机名
+function requestHost(headers) {
+  const forwarded = String(headers['x-forwarded-host'] || '').split(',')[0].trim();
+  return (forwarded || headers.host || '').toLowerCase();
+}
+
+/**
+ * 请求是不是控制台页面自己发出的（只看请求头，不涉及登录态）。
+ * HTTP 写请求与 WebSocket 升级请求共用这一处判断。
+ *   - 带 Sec-Fetch-Site（现在的浏览器都会带）：只接受 same-origin；
+ *   - 只带 Origin（较早的浏览器）：Origin 的主机名和端口必须与控制台自己的一致；
+ *   - 两个头都没有（curl、脚本、容器之间的调用）：不在这里拦截，按原有的登录校验处理。
+ */
+export function isAllowedOrigin(headers) {
+  const site = headers['sec-fetch-site'];
+  if (typeof site === 'string' && site !== '') return site === 'same-origin' || site === 'none';
+  const origin = headers.origin;
+  if (typeof origin !== 'string' || origin === '') return true;
+  let host;
+  try {
+    host = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const own = requestHost(headers);
+  return !!own && host === own;
+}
+
 export function authMiddleware(req, res, next) {
   if (!isAuthEnabled()) return next();
 
@@ -71,6 +106,12 @@ export function authMiddleware(req, res, next) {
   // 令牌校验在 routes/page-access.routes.js 里做，没有令牌或令牌不对一律 401
   if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config' || req.path.startsWith('/api/app-access/')) {
     return next();
+  }
+
+  // S9 收尾：靠 Cookie 登录的写请求必须来自控制台页面自己。
+  // 否则同一个站点下的应用页面可以用不带请求体的 POST 触发取消任务、重启应用、发布等操作（浏览器会自动带上登录 Cookie）
+  if (STATE_CHANGING_METHODS.has(req.method) && parseCookie(req.headers) && !isAllowedOrigin(req.headers)) {
+    return res.status(403).json({ success: false, error: '请求来源不被允许：这个操作只能从控制台页面发起' });
   }
 
   // 支持 cookie 或 Authorization header

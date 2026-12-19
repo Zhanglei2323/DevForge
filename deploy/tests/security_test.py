@@ -266,6 +266,67 @@ class Suite:
         self.check('auth/root-ws-open', root_ws)
         self.check('auth/root-ws-needs-login', root_ws_needs_login)
 
+        # ---- S9 收尾（TASK-06）：同一个站点下的其他来源（例如应用页面的端口）带着登录 Cookie 发来的写请求和 WebSocket 握手 ----
+        cu = urllib.parse.urlsplit(a.control)
+        # 同一个主机、相邻的端口：与控制台同站点但不同来源
+        foreign = '%s://%s:%d' % (cu.scheme, cu.hostname, (cu.port or (443 if cu.secure else 80)) + 1)
+
+        def conv_total():
+            r = user.get('/api/conversations/list?limit=1')
+            return r.json().get('total') if r.status == 200 else None
+
+        def csrf_post_blocked(site_header):
+            total = conv_total()
+            headers = {'Origin': foreign}
+            if site_header:
+                headers['Sec-Fetch-Site'] = site_header
+            r = user.post('/api/conversations', json_body={'title': 'csrf-' + rand(6)}, extra_headers=headers)
+            return r.status == 403 and conv_total() == total, \
+                'POST /api/conversations（Origin=%s%s）-> %s，会话总数 %s -> %s（应为 403 且不变）' % (
+                    foreign, '，Sec-Fetch-Site=%s' % site_header if site_header else '', r.status, total, conv_total())
+
+        self.check('auth/csrf-post-samesite', lambda: csrf_post_blocked('same-site'))
+        self.check('auth/csrf-post-origin-only', lambda: csrf_post_blocked(''))
+
+        def csrf_post_same_origin():
+            r = user.post('/api/conversations', json_body={'title': 'csrf-ok-' + rand(6)},
+                          extra_headers={'Origin': a.control, 'Sec-Fetch-Site': 'same-origin'})
+            created = (r.json().get('data') or {}).get('id') if r.status == 200 else None
+            if created:
+                user.request('DELETE', '/api/conversations/' + created)
+            return r.status == 200 and bool(created), '控制台页面自己发的 POST（same-origin）-> %s%s' % (
+                r.status, '，测试会话已删除' if created else '')
+
+        self.check('auth/csrf-post-same-origin', csrf_post_same_origin)
+
+        def csrf_post_bearer():
+            # 只靠 Bearer 令牌的接口调用没有 Cookie 可被页面冒用：带别的来源也照常处理
+            r = user.post('/api/conversations', json_body={'title': 'csrf-bearer-' + rand(6)}, use_cookies=False,
+                          extra_headers={'Authorization': 'Bearer ' + self.token, 'Origin': foreign, 'Sec-Fetch-Site': 'cross-site'})
+            created = (r.json().get('data') or {}).get('id') if r.status == 200 else None
+            if created:
+                user.request('DELETE', '/api/conversations/' + created, use_cookies=False,
+                             extra_headers={'Authorization': 'Bearer ' + self.token})
+            return r.status == 200 and bool(created), 'Bearer 令牌的 POST 带别的来源 -> %s%s' % (
+                r.status, '，测试会话已删除' if created else '')
+
+        self.check('auth/csrf-post-bearer-unaffected', csrf_post_bearer)
+
+        def handshake_rejected(path):
+            # 来源不对的连接在握手阶段就被拒绝（不会升级成 WebSocket）；"握手成功后再被关闭"不算
+            ws = WebSocket(ws_url + path.lstrip('/'), cookie=self.cookie, origin=foreign, timeout=6)
+            try:
+                try:
+                    status = ws.connect()
+                except ConnectionError:
+                    return True, '握手阶段连接被关闭'
+                return status != 101, '握手 -> %s（应为拒绝，不是 101）' % status
+            finally:
+                ws.close()
+
+        self.check('auth/csrf-ws-origin', lambda: handshake_rejected('/'))
+        self.check('auth/csrf-relay-ws-origin', lambda: handshake_rejected('/shell-debug-ws'))
+
         def logout():
             r = user.post('/api/auth/logout')
             r2 = user.get('/api/pages')

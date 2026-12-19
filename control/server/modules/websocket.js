@@ -1,5 +1,5 @@
 import { WebSocketServer } from 'ws';
-import { isAuthEnabled, validateSession, parseCookie } from './auth.js';
+import { isAuthEnabled, validateSession, parseCookie, isAllowedOrigin } from './auth.js';
 import { getAllConversationQueues } from './queue.js';
 import * as pty from 'node-pty';
 import { dirname, resolve } from 'path';
@@ -27,6 +27,13 @@ export function setupWebSocket(server) {
   // 处理非 shell-debug 的 WebSocket upgrade
   server.on('upgrade', (req, socket, head) => {
     if (req.url === '/shell-debug-ws') return; // 由 shell debug relay 处理
+    // S9 收尾：浏览器的 WebSocket 握手不受跨域限制，同一个站点下的应用页面也能带着登录 Cookie 连上来，
+    // 而这条连接可以打开终端。带了 Origin 却不是控制台自己的来源时直接拒绝（判断规则在 auth.js；消息类型与字段不变）
+    if (isAuthEnabled() && !isAllowedOrigin(req.headers)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
     });
