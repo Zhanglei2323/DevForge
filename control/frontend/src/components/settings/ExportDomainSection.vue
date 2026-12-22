@@ -1,23 +1,23 @@
 <template>
   <div>
     <div class="mb-4">
-      <h3 class="font-medium text-ink-900">导出泛域名</h3>
-      <p class="text-xs text-ink-500 mt-0.5">导出的独立容器通过子域名访问，如 translate.apps.example.com</p>
+      <h3 class="text-base font-semibold text-fg">导出泛域名</h3>
+      <p class="text-xs text-fg-3 mt-1 leading-5">导出的独立容器通过子域名访问，如 translate.apps.example.com</p>
     </div>
     <div class="space-y-3">
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">泛域名</label>
-        <input v-model="exportDomain"
-          placeholder="apps.example.com"
-          class="w-full px-3 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
-        <p class="text-[11px] text-ink-400 mt-1">需先将 *.{域名} DNS 指向本服务器</p>
+        <label class="label mb-1.5" for="export-domain-input">泛域名</label>
+        <input id="export-domain-input" v-model="exportDomain"
+          placeholder="apps.example.com" spellcheck="false"
+          class="input mono" />
+        <p class="text-[11px] text-fg-3 mt-1.5">需先把该域名的泛解析（*.{域名}）指向本服务器</p>
       </div>
-      <div class="flex items-center gap-2">
-        <button @click="saveExportDomain" :disabled="exportDomainSaving"
-          class="text-xs font-medium px-4 py-1.5 bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:opacity-40 transition-colors">
+      <div class="flex items-center gap-2 pt-1">
+        <button type="button" @click="saveExportDomain" :disabled="exportDomainSaving" class="btn btn-primary min-w-[5rem]">
+          <i v-if="exportDomainSaving" class="ph ph-circle-notch animate-spin"></i>
           {{ exportDomainSaving ? '保存中...' : '保存' }}
         </button>
-        <span v-if="exportDomainMessage" class="text-xs font-medium text-emerald-600 ml-1">{{ exportDomainMessage }}</span>
+        <span v-if="exportDomainMessage" class="text-xs font-medium text-ok inline-flex items-center gap-1"><i class="ph ph-check-circle"></i>{{ exportDomainMessage }}</span>
       </div>
     </div>
   </div>

@@ -40,7 +40,7 @@
         <button
           @click="handleDirect"
           :disabled="!canSubmit"
-          class="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          class="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-accent-fg bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           title="跳过分析 → 直接发送到 Claude Code"
         >
           <i class="ph ph-paper-plane-right text-sm"></i>

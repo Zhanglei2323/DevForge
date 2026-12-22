@@ -1,181 +1,172 @@
 <template>
-  <div class="absolute inset-0 w-full h-full flex flex-col bg-surface">
+  <div class="absolute inset-0 flex flex-col">
     <!-- 顶栏 -->
-    <div class="flex items-center gap-2 sm:gap-3 px-4 sm:px-5 py-3 bg-paper border-b border-stone-200 shrink-0">
-      <router-link to="/"
-        class="w-8 h-8 -ml-1 rounded-full flex items-center justify-center text-ink-500 hover:text-brand-600 hover:bg-brand-50 transition-colors shrink-0"
-        title="返回页面集合">
-        <i class="ph ph-arrow-left text-lg"></i>
+    <div class="flex items-center gap-2 sm:gap-3 h-11 px-3 sm:px-4 border-b border-line bg-panel shrink-0">
+      <router-link to="/" class="icon-btn icon-btn-sm" title="返回项目">
+        <i class="ph ph-arrow-left"></i>
       </router-link>
-      <i class="ph-fill ph-cursor-click text-brand-500 shrink-0"></i>
-      <h3 class="font-serif font-semibold text-ink-900 shrink-0">可视化编辑</h3>
+      <h3 class="text-sm font-semibold text-fg shrink-0 flex items-center gap-2"><i class="ph ph-cursor-click text-accent"></i>可视化编辑</h3>
       <template v-if="page">
-        <span class="text-sm text-ink-600 truncate">{{ page.title }}</span>
-        <span class="hidden sm:inline text-xs font-mono text-ink-400 bg-surface px-2 py-0.5 rounded border border-stone-100 shrink-0">{{ page.route_path }}</span>
+        <span class="text-[13px] text-fg-2 truncate">{{ page.title }}</span>
+        <code class="mono text-fg-3 hidden sm:inline shrink-0">{{ page.route_path }}</code>
       </template>
-      <div v-if="loadState === 'ready'" class="flex items-center gap-1 ml-auto shrink-0">
-        <button @click="reloadPreview"
-          class="w-8 h-8 rounded-full flex items-center justify-center text-ink-500 hover:text-brand-600 hover:bg-brand-50 transition-colors"
-          title="重新加载">
-          <i class="ph ph-arrows-clockwise text-lg"></i>
+      <div v-if="loadState === 'ready'" class="flex items-center gap-0.5 ml-auto shrink-0">
+        <button type="button" @click="reloadPreview" class="icon-btn icon-btn-sm" title="重新加载">
+          <i class="ph ph-arrows-clockwise"></i>
         </button>
-        <button @click="openInNewWindow"
-          class="w-8 h-8 rounded-full flex items-center justify-center text-ink-500 hover:text-brand-600 hover:bg-brand-50 transition-colors"
-          title="新窗口打开">
-          <i class="ph ph-arrow-up-right text-lg"></i>
+        <button type="button" @click="openInNewWindow" class="icon-btn icon-btn-sm" title="新窗口打开">
+          <i class="ph ph-arrow-up-right"></i>
         </button>
       </div>
     </div>
 
     <!-- 加载中 -->
-    <div v-if="loadState === 'loading'" class="flex-1 flex flex-col items-center justify-center gap-3 text-ink-400">
-      <i class="ph ph-circle-notch text-3xl animate-spin"></i>
-      <span class="text-sm">加载中...</span>
+    <div v-if="loadState === 'loading'" class="flex-1 empty">
+      <i class="ph ph-circle-notch animate-spin"></i>
+      <p>加载中...</p>
     </div>
 
     <!-- 无法进入编辑：说明原因 -->
-    <div v-else-if="loadState !== 'ready'" class="flex-1 flex flex-col items-center justify-center gap-3 px-6 text-center">
-      <i class="ph ph-cursor-click text-3xl text-ink-300"></i>
-      <p class="text-sm font-medium text-ink-800">{{ noticeTitle }}</p>
-      <p class="text-xs text-ink-500 max-w-md leading-relaxed">{{ noticeDetail }}</p>
-      <router-link to="/"
-        class="mt-2 px-4 py-2 text-sm font-medium text-brand-600 hover:bg-brand-50 rounded-full transition-colors">
-        返回页面集合
-      </router-link>
+    <div v-else-if="loadState !== 'ready'" class="flex-1 empty px-6">
+      <i class="ph ph-cursor-click"></i>
+      <p class="empty-title">{{ noticeTitle }}</p>
+      <p class="max-w-md">{{ noticeDetail }}</p>
+      <router-link to="/" class="btn mt-5"><i class="ph ph-arrow-left"></i>返回项目</router-link>
     </div>
 
-    <!-- 编辑区：左侧是应用的开发页面，右侧是选中的元素与需求 -->
-    <div v-else class="flex-1 min-h-0 flex flex-col sm:flex-row pb-24 sm:pb-20">
-      <div class="flex-1 min-w-0 min-h-[45vh] sm:min-h-0 relative bg-paper sm:border-r border-stone-200">
-        <div v-if="iframeLoading" class="absolute inset-0 flex items-center justify-center bg-surface z-10">
-          <div class="flex flex-col items-center gap-3 text-ink-400">
-            <i class="ph ph-circle-notch text-3xl animate-spin"></i>
-            <span class="text-sm">加载应用页面...</span>
+    <!-- 编辑区：左侧是应用的开发页面，右侧是选中的元素与要求 -->
+    <div v-else class="flex-1 min-h-0 flex flex-col sm:flex-row">
+      <div class="flex-1 min-w-0 min-h-[45vh] sm:min-h-0 relative bg-sunken sm:border-r border-line">
+        <div v-if="iframeLoading" class="absolute inset-0 flex items-center justify-center bg-sunken z-10">
+          <div class="flex flex-col items-center gap-3 text-fg-3">
+            <i class="ph ph-circle-notch text-2xl animate-spin"></i>
+            <span class="text-[13px]">加载应用页面...</span>
           </div>
         </div>
+        <!-- 应用自己的开发页面。沙箱里不放行“跳转顶层窗口”：应用代码不能把控制台带到别的地址 -->
         <iframe
           :key="iframeKey"
           ref="iframeRef"
           :src="iframeSrc"
           class="w-full h-full border-0"
           :title="`应用页面：${page.title}`"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
           @load="iframeLoading = false"
         ></iframe>
       </div>
 
-      <aside class="sm:w-[360px] shrink-0 max-h-[52vh] sm:max-h-none flex flex-col bg-paper overflow-y-auto">
+      <aside class="sm:w-[340px] shrink-0 max-h-[55vh] sm:max-h-none flex flex-col bg-panel overflow-y-auto" data-testid="visual-edit-aside">
         <!-- 当前应用 -->
-        <section class="px-5 pt-4 pb-3 border-b border-stone-100 shrink-0">
-          <div class="text-xs font-medium text-ink-400 mb-1">当前应用</div>
-          <div class="text-sm font-medium text-ink-900 truncate">{{ page.title }}</div>
-          <div class="text-xs font-mono text-ink-500 mt-0.5 truncate">{{ page.route_path }}</div>
+        <section class="px-4 pt-3.5 pb-3 border-b border-line shrink-0">
+          <div class="text-[11px] font-medium text-fg-3 mb-1">当前应用</div>
+          <div class="text-sm font-medium text-fg truncate">{{ page.title }}</div>
+          <div class="mono text-fg-3 mt-0.5 truncate">{{ page.route_path }}</div>
         </section>
 
         <!-- 选中的元素 -->
-        <section class="px-5 py-4 border-b border-stone-100 shrink-0">
+        <section class="px-4 py-4 border-b border-line shrink-0">
           <div class="flex items-center justify-between mb-2">
-            <div class="text-xs font-medium text-ink-400">选中的元素</div>
-            <button v-if="selected" @click="selected = null"
-              class="text-xs font-medium text-ink-500 hover:text-brand-600 transition-colors">重新选择</button>
+            <div class="text-xs font-semibold text-fg-2">选中的元素</div>
+            <button v-if="selected" type="button" @click="selected = null" class="icon-btn icon-btn-sm" title="重新选择">
+              <i class="ph ph-x"></i>
+            </button>
           </div>
-          <p v-if="!selected" class="text-xs text-ink-500 leading-relaxed">
+          <p v-if="!selected" class="text-[13px] text-fg-2 leading-5">
             在左侧页面里点击要修改的元素。
-            <template v-if="candidate"><br /><span class="text-ink-400">当前指向：</span><span class="font-mono text-brand-700 break-all">{{ candidate }}</span></template>
+            <template v-if="candidate"><br /><span class="text-fg-3">当前指向：</span><span class="mono text-accent break-all">{{ candidate }}</span></template>
           </p>
           <!-- 元素信息全部按纯文本显示（不渲染 HTML） -->
           <div v-else class="space-y-2.5 text-xs">
             <div>
-              <div class="text-ink-400 mb-0.5">标签</div>
-              <div class="font-mono text-ink-800">&lt;{{ selected.tag }}&gt;</div>
+              <div class="text-fg-3 mb-0.5">标签</div>
+              <div class="mono text-fg">&lt;{{ selected.tag }}&gt;</div>
             </div>
             <div>
-              <div class="text-ink-400 mb-0.5">CSS 选择器</div>
-              <div class="font-mono text-ink-800 break-all bg-surface rounded-lg px-2 py-1.5 border border-stone-100">{{ selected.selector }}</div>
+              <div class="text-fg-3 mb-1">CSS 选择器</div>
+              <div class="mono text-fg break-all bg-sunken rounded px-2 py-1.5 border border-line-0">{{ selected.selector }}</div>
             </div>
             <div v-if="selected.text">
-              <div class="text-ink-400 mb-0.5">文字</div>
-              <div class="text-ink-800 break-all">{{ selected.text }}</div>
+              <div class="text-fg-3 mb-0.5">文字</div>
+              <div class="text-fg break-all">{{ selected.text }}</div>
             </div>
             <div v-if="selected.classes.length">
-              <div class="text-ink-400 mb-1">class</div>
+              <div class="text-fg-3 mb-1">class</div>
               <div class="flex flex-wrap gap-1">
-                <span v-for="name in selected.classes" :key="name"
-                  class="font-mono text-[11px] text-ink-700 bg-surface border border-stone-200 rounded px-1.5 py-0.5 break-all">{{ name }}</span>
+                <span v-for="name in selected.classes" :key="name" class="mono text-fg-2 bg-raised border border-line rounded px-1.5 py-0.5 break-all">{{ name }}</span>
               </div>
             </div>
             <div v-if="attrsText">
-              <div class="text-ink-400 mb-0.5">属性</div>
-              <div class="font-mono text-ink-800 break-all">{{ attrsText }}</div>
+              <div class="text-fg-3 mb-0.5">属性</div>
+              <div class="mono text-fg break-all">{{ attrsText }}</div>
             </div>
             <div v-if="selected.component">
-              <div class="text-ink-400 mb-0.5">组件文件</div>
-              <div class="font-mono text-ink-800 break-all">{{ selected.component }}</div>
+              <div class="text-fg-3 mb-0.5">组件文件</div>
+              <div class="mono text-fg break-all">{{ selected.component }}</div>
             </div>
             <div v-if="selected.componentChain.length > 1">
-              <div class="text-ink-400 mb-0.5">所在组件（由内到外）</div>
-              <div class="font-mono text-ink-500 break-all">{{ selected.componentChain.join(' → ') }}</div>
+              <div class="text-fg-3 mb-0.5">所在组件（由内到外）</div>
+              <div class="mono text-fg-3 break-all">{{ selected.componentChain.join(' → ') }}</div>
             </div>
             <div v-if="selected.excerpt">
-              <div class="text-ink-400 mb-0.5">HTML 片段</div>
-              <pre class="font-mono text-[11px] text-ink-700 bg-surface border border-stone-100 rounded-lg px-2 py-1.5 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">{{ selected.excerpt }}</pre>
+              <div class="text-fg-3 mb-1">HTML 片段</div>
+              <pre class="mono text-fg-2 bg-sunken border border-line-0 rounded px-2 py-1.5 whitespace-pre-wrap break-all max-h-40 overflow-y-auto">{{ selected.excerpt }}</pre>
             </div>
           </div>
         </section>
 
         <!-- 修改要求 -->
-        <section class="px-5 py-4 border-b border-stone-100 shrink-0">
-          <label for="visual-edit-requirement" class="block text-xs font-medium text-ink-400 mb-1.5">修改要求</label>
+        <section class="px-4 py-4 border-b border-line shrink-0">
+          <label for="visual-edit-requirement" class="label mb-1.5">修改要求</label>
           <textarea id="visual-edit-requirement" v-model="requirementText" rows="4" maxlength="2000"
             :disabled="taskState === 'running'"
-            class="w-full px-3 py-2 text-sm bg-surface border border-stone-200 rounded-xl outline-none focus:border-brand-400 transition-colors resize-y disabled:opacity-60"
+            class="input resize-y"
             :placeholder="selected ? '例如：改为蓝色，缩小圆角' : '先在左侧页面选中一个元素'"
             @keydown.ctrl.enter.prevent="submit"
             @keydown.meta.enter.prevent="submit"></textarea>
-          <p v-if="submitError" class="mt-2 text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 break-all">{{ submitError }}</p>
+          <p v-if="submitError" class="notice notice-err mt-2"><i class="ph ph-warning-circle"></i><span class="break-all">{{ submitError }}</span></p>
           <button id="visual-edit-submit" type="button" @click="submit" :disabled="!canSubmit" :title="submitHint"
-            class="mt-3 w-full py-2.5 bg-brand-500 text-white rounded-xl text-sm font-medium hover:bg-brand-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">
-            <i :class="submitting ? 'ph ph-circle-notch animate-spin' : 'ph-bold ph-magic-wand'" class="mr-1.5"></i>
+            class="btn btn-primary btn-block h-9 mt-3">
+            <i :class="submitting ? 'ph ph-circle-notch animate-spin' : 'ph ph-magic-wand'"></i>
             {{ submitting ? '提交中...' : '提交修改' }}
           </button>
-          <p class="mt-2 text-[11px] text-ink-400 leading-relaxed">
+          <p class="mt-2 text-[11px] text-fg-3 leading-5">
             提交后由 AI 修改这个应用的真实代码（一个普通的对话任务），改动通过热更新直接显示在左侧。Ctrl + Enter 也可提交。
           </p>
         </section>
 
         <!-- 任务状态 -->
-        <section class="px-5 py-4 space-y-3">
-          <div v-if="taskState === 'running'" class="flex items-start gap-2 text-xs bg-brand-50 border border-brand-100 rounded-xl px-3 py-2.5">
-            <i class="ph ph-circle-notch animate-spin text-brand-500 mt-0.5"></i>
+        <section class="px-4 py-4 space-y-3">
+          <div v-if="taskState === 'running'" class="notice notice-neutral">
+            <i class="ph ph-circle-notch animate-spin text-accent"></i>
             <div class="min-w-0">
-              <div class="font-medium text-brand-700">任务执行中…</div>
-              <div class="text-brand-600 mt-0.5 break-all">{{ taskMessage || 'AI 正在处理，完成后左侧页面会自动重新加载。' }}</div>
+              <div class="font-medium text-fg">任务执行中…</div>
+              <div class="text-fg-2 mt-0.5 break-all">{{ taskMessage || 'AI 正在处理，完成后左侧页面会自动重新加载。' }}</div>
             </div>
           </div>
-          <div v-else-if="taskState === 'finished'" class="flex items-start gap-2 text-xs bg-emerald-50 border border-emerald-100 rounded-xl px-3 py-2.5">
-            <i class="ph-fill ph-check-circle text-emerald-500 mt-0.5"></i>
+          <div v-else-if="taskState === 'finished'" class="notice notice-ok">
+            <i class="ph ph-check-circle"></i>
             <div class="min-w-0">
-              <div class="font-medium text-emerald-700">修改已完成，左侧页面已重新加载</div>
-              <div v-if="taskMessage" class="text-emerald-700 mt-0.5 break-all">{{ taskMessage }}</div>
+              <div class="font-medium">修改已完成，左侧页面已重新加载</div>
+              <div v-if="taskMessage" class="mt-0.5 break-all">{{ taskMessage }}</div>
             </div>
           </div>
-          <div v-else-if="taskState === 'failed'" class="flex items-start gap-2 text-xs bg-red-50 border border-red-200 rounded-xl px-3 py-2.5">
-            <i class="ph-fill ph-warning-circle text-red-500 mt-0.5"></i>
+          <div v-else-if="taskState === 'failed'" class="notice notice-err">
+            <i class="ph ph-warning-circle"></i>
             <div class="min-w-0">
-              <div class="font-medium text-red-700">执行失败</div>
-              <div class="text-red-600 mt-0.5 break-all">{{ taskMessage || '请打开对话查看原因。' }}</div>
+              <div class="font-medium">执行失败</div>
+              <div class="mt-0.5 break-all">{{ taskMessage || '请打开对话查看原因。' }}</div>
             </div>
           </div>
-          <div v-else-if="taskState === 'cancelled'" class="flex items-start gap-2 text-xs bg-stone-100 border border-stone-200 rounded-xl px-3 py-2.5">
-            <i class="ph-fill ph-prohibit text-ink-500 mt-0.5"></i>
+          <div v-else-if="taskState === 'cancelled'" class="notice notice-neutral">
+            <i class="ph ph-prohibit"></i>
             <div class="min-w-0">
-              <div class="font-medium text-ink-700">任务已取消</div>
-              <div v-if="taskMessage" class="text-ink-500 mt-0.5 break-all">{{ taskMessage }}</div>
+              <div class="font-medium text-fg">任务已取消</div>
+              <div v-if="taskMessage" class="mt-0.5 break-all">{{ taskMessage }}</div>
             </div>
           </div>
-          <div v-if="taskInfo" class="text-[11px] text-ink-400 break-all">{{ taskInfo }}</div>
-          <button v-if="conversationId" type="button" @click="openConversation"
-            class="w-full py-2 text-sm font-medium text-ink-700 hover:text-brand-600 hover:bg-brand-50 border border-stone-200 hover:border-brand-200 rounded-xl transition-colors">
-            <i class="ph ph-chat-teardrop-text mr-1.5"></i>打开对话
+          <div v-if="taskInfo" class="text-[11px] text-fg-3 break-all">{{ taskInfo }}</div>
+          <button v-if="conversationId" type="button" @click="openConversation" class="btn btn-block">
+            <i class="ph ph-chat-teardrop-text"></i>打开对话
           </button>
         </section>
       </aside>
@@ -247,8 +238,8 @@ const noticeTitle = computed(() => ({
 }[loadState.value === 'unavailable' ? unavailableReason.value : loadState.value] || ''))
 
 const noticeDetail = computed(() => {
-  if (loadState.value === 'no-page') return '在「页面集合」里找到要修改的应用，点它的「可视化编辑」进入。'
-  if (loadState.value === 'not-found') return '它可能已经被删除。回到「页面集合」重新选择。'
+  if (loadState.value === 'no-page') return '在「项目」页里找到要修改的应用，点它的「可视化编辑」进入。'
+  if (loadState.value === 'not-found') return '它可能已经被删除。回到「项目」页重新选择。'
   if (unavailableReason.value === 'loopback') {
     return `配置的开发环境地址是 ${appBaseUrl.value}，它指向的是服务器本机，用户浏览器访问不到。请把 .env 里的 APP_EXTERNAL_URL（开发环境的外部访问地址）改成可以从外部访问的地址，然后重启控制容器。`
   }

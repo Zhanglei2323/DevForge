@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full h-full flex flex-col bg-white rounded-lg shadow-sm border border-stone-200 overflow-hidden">
+  <div class="w-full h-full flex flex-col bg-paper rounded-lg shadow-sm border border-stone-200 overflow-hidden">
     <!-- Header bar -->
     <div class="h-8 bg-stone-800 text-white text-xs flex items-center px-2 gap-2 shrink-0 rounded-t-lg">
       <i class="ph ph-browser text-sm text-stone-400"></i>
@@ -27,7 +27,7 @@
     <iframe
       ref="iframeRef"
       :src="appUrl"
-      class="flex-1 w-full border-0 rounded-b-lg bg-white"
+      class="flex-1 w-full border-0 rounded-b-lg bg-paper"
       :style="{ pointerEvents: isDragging ? 'none' : 'auto' }"
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
       @load="onIframeLoad"

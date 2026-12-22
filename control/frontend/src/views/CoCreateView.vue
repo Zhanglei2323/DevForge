@@ -1,74 +1,78 @@
 <template>
-  <div class="absolute inset-0 w-full h-full flex flex-col">
-    <!-- 未选择页面：页面选择器 -->
+  <div class="absolute inset-0 flex flex-col">
+    <!-- 未选择应用：选择要开会的应用 -->
     <template v-if="!session">
       <PageSelector @select="startSession" @resume="resumeSession" />
     </template>
 
-    <!-- 活跃会话：分屏布局 -->
+    <!-- 会议进行中：左边是应用页面，右边是会议面板 -->
     <template v-else>
-      <!-- Header -->
-      <div class="flex items-center justify-between px-5 py-3 bg-paper border-b border-stone-200 shrink-0">
-        <div class="flex items-center gap-3 min-w-0">
-          <i class="ph-fill ph-users-three text-brand-500"></i>
-          <h3 class="font-serif font-semibold text-ink-900 truncate">{{ session.page?.title }}</h3>
-          <span class="text-xs font-mono text-ink-400 bg-surface px-2 py-0.5 rounded border border-stone-100 shrink-0">{{ session.page?.route_path }}</span>
-          <span class="text-xs font-mono text-brand-600 bg-brand-50 px-2 py-0.5 rounded shrink-0">#{{ session.meeting_number }}</span>
+      <div class="flex items-center justify-between gap-3 h-11 px-3 sm:px-4 border-b border-line bg-panel shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <h3 class="text-sm font-semibold text-fg shrink-0 flex items-center gap-2"><i class="ph ph-users-three text-accent"></i>智创会议</h3>
+          <span class="text-[13px] text-fg-2 truncate">{{ session.page?.title }}</span>
+          <code class="mono text-fg-3 hidden sm:inline shrink-0">{{ session.page?.route_path }}</code>
+          <span class="chip shrink-0">#{{ session.meeting_number }}</span>
         </div>
-        <div class="flex items-center gap-1 shrink-0 ml-3">
+        <div class="flex items-center gap-0.5 shrink-0 ml-3">
           <button
+            type="button"
             @click="toggleAutoConfirm"
-            class="w-8 h-8 rounded-full flex items-center justify-center transition-colors"
-            :class="session.auto_confirm ? 'text-brand-500 bg-brand-50' : 'text-ink-500 hover:text-brand-600 hover:bg-brand-50'"
+            class="icon-btn icon-btn-sm"
+            :class="session.auto_confirm ? 'icon-btn-active' : ''"
             :title="session.auto_confirm ? '自动执行需求：点击关闭' : '手动确认需求：点击开启自动'"
           >
-            <i class="ph text-lg" :class="session.auto_confirm ? 'ph-fill ph-lightning' : 'ph-lightning'"></i>
+            <i class="ph ph-lightning"></i>
           </button>
           <button
+            type="button"
             @click="openInNewWindow"
-            class="w-8 h-8 rounded-full flex items-center justify-center text-ink-500 hover:text-brand-600 hover:bg-brand-50 transition-colors"
+            class="icon-btn icon-btn-sm"
             title="新窗口打开"
           >
-            <i class="ph ph-arrow-up-right text-lg"></i>
+            <i class="ph ph-arrow-up-right"></i>
           </button>
           <button
+            type="button"
             @click="refreshIframe"
-            class="w-8 h-8 rounded-full flex items-center justify-center text-ink-500 hover:text-brand-600 hover:bg-brand-50 transition-colors"
+            class="icon-btn icon-btn-sm"
             title="刷新"
           >
-            <i class="ph ph-arrows-clockwise text-lg"></i>
+            <i class="ph ph-arrows-clockwise"></i>
           </button>
           <button
+            type="button"
             @click="endSession"
-            class="w-8 h-8 rounded-full flex items-center justify-center text-ink-500 hover:text-red-500 hover:bg-red-50 transition-colors"
+            class="icon-btn icon-btn-sm hover:!text-err"
             title="结束会议"
           >
-            <i class="ph ph-stop-circle text-lg"></i>
+            <i class="ph ph-stop-circle"></i>
           </button>
         </div>
       </div>
 
-      <!-- Split View: iframe + sidebar -->
       <div class="flex-1 min-h-0 flex">
-        <!-- iframe 区域 -->
-        <div class="flex-[7] min-w-0 relative">
-          <div v-if="iframeLoading" class="absolute inset-0 flex items-center justify-center bg-surface z-10">
-            <div class="flex flex-col items-center gap-3 text-ink-400">
-              <i class="ph ph-circle-notch text-3xl animate-spin"></i>
-              <span class="text-sm">加载中...</span>
+        <!-- 应用页面 -->
+        <div class="flex-[7] min-w-0 relative bg-sunken">
+          <div v-if="iframeLoading" class="absolute inset-0 flex items-center justify-center bg-sunken z-10">
+            <div class="flex flex-col items-center gap-3 text-fg-3">
+              <i class="ph ph-circle-notch text-2xl animate-spin"></i>
+              <span class="text-[13px]">加载中...</span>
             </div>
           </div>
+          <!-- 应用自己的开发页面。沙箱里不放行“跳转顶层窗口”：应用代码不能把控制台带到别的地址 -->
           <iframe
             ref="iframeRef"
             :src="iframeSrc"
             class="w-full h-full border-0"
+            title="会议中的应用页面"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals"
             @load="iframeLoading = false"
           ></iframe>
         </div>
 
-        <!-- 侧边栏 -->
-        <div class="flex-[3] min-w-[300px] max-w-[400px] border-l border-stone-200 flex flex-col bg-paper overflow-hidden">
-          <!-- Recording Controls -->
+        <!-- 会议面板 -->
+        <div class="flex-[3] min-w-[300px] max-w-[400px] border-l border-line flex flex-col bg-panel overflow-hidden">
           <AudioRecorder
             :session="session"
             @transcribed="onTranscribed"
@@ -76,21 +80,20 @@
             @recording-change="isRecording = $event"
           />
 
-          <!-- Tabs -->
-          <div class="flex border-b border-stone-200 shrink-0">
+          <div class="tabs shrink-0">
             <button
+              type="button"
               v-for="tab in tabs"
               :key="tab.key"
               @click="activeTab = tab.key"
-              class="flex-1 px-3 py-2 text-xs font-medium transition-colors"
-              :class="activeTab === tab.key ? 'text-brand-700 border-b-2 border-brand-500' : 'text-ink-500 hover:text-ink-700'"
+              class="tab flex-1 justify-center"
+              :class="{ 'tab-active': activeTab === tab.key }"
             >
               {{ tab.label }}
-              <span v-if="tab.count !== undefined" class="ml-1 text-ink-400">{{ tab.count }}</span>
+              <span v-if="tab.count !== undefined" class="ml-1 text-fg-3 tabular-nums">{{ tab.count }}</span>
             </button>
           </div>
 
-          <!-- Tab Content -->
           <div class="flex-1 overflow-hidden">
             <TranscriptPanel
               v-show="activeTab === 'transcripts'"
@@ -113,7 +116,6 @@
             />
           </div>
 
-          <!-- 人工对话输入框 -->
           <TextInputBar
             :submitting="textSubmitting"
             @analyze="onTextAnalyze"

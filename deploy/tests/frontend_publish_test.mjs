@@ -2,7 +2,7 @@
 /**
  * "版本与发布"界面的行为检查（TASK-05）—— 对构建出的前端在 jsdom 里实测
  *
- * 界面：设置 → 版本与发布（components/settings/GitVersionSection.vue）；发布状态来自 composables/usePublish.js。
+ * 界面：左侧导航「发布与版本」页面 /release（components/settings/GitVersionSection.vue；TASK-06 起从“设置”弹窗移到这里）；发布状态来自 composables/usePublish.js。
  * 接口请求和 WebSocket 换成由脚本控制的替身，检查的是界面发出的请求和渲染出来的 DOM：
  *
  *   版本卡片   DEV 显示当前提交、说明和未提交改动数；PROD 的版本来自发布记录，取不到时明确写"无法可靠取得"和原因，
@@ -12,7 +12,7 @@
  *              第二步再次确认之后才提交，随后显示新提交号并刷新历史与版本；失败时显示原因
  *   发布       进行中显示真实状态并禁用按钮；收到服务端的最终结果后显示结果、停止轮询并关闭实时连接；
  *              已有发布在进行（409）时显示服务端给出的原因；"结果未确认"的记录可以重新检查；记录可以加载更多
- *   轮询       没有实时事件时按间隔读取状态，结束后停止；关闭设置面板后不再轮询、实时连接关闭
+ *   轮询       没有实时事件时按间隔读取状态，结束后停止；离开这个页面后不再轮询、实时连接关闭
  *
  * 这不是浏览器测试：jsdom 不做布局，能证明的是"界面操作走通了、发出了什么请求、渲染出什么 DOM"，页面观感仍需人工确认。
  * 用法与 frontend_behavior_test.mjs 相同（见 markdown_xss_test.sh）。退出码 = 失败数。
@@ -127,32 +127,23 @@ async function open(world) {
 
 const count = (pg, path) => pg.seen.filter(s => s.path === path).length;
 
-/** 打开 设置 → 版本与发布，返回这个面板的根元素（PC 布局下的那一份） */
+/** 打开左侧导航的「发布与版本」页面（/release），返回这个面板的根元素（TASK-06：原来在“设置”弹窗里，现在是单独一页） */
 async function openSection(pg) {
   const d = pg.w.document;
-  const modal = () => {
-    const h = [...d.querySelectorAll('h2')].find(x => x.textContent.trim() === '设置');
-    return h ? h.parentElement.parentElement : null;
-  };
-  const gear = [...d.querySelectorAll('nav button')].find(b => b.querySelector('i.ph-gear-six'));
-  if (!gear) return null;
-  gear.click();
-  await sleep(400);
-  const navs = [...((modal() && modal().querySelectorAll('nav button')) || [])];
-  const nav = navs.find(b => b.textContent.trim() === 'Git 版本管理') || navs.find(b => b.querySelector('i.ph-git-branch'));
-  if (!nav) return null;
-  nav.click();
+  const link = d.querySelector('a[href="/release"]');
+  if (!link) return null;
+  link.click();
   await sleep(700);
-  const h = [...((modal() && modal().querySelectorAll('h3')) || [])].find(x => x.textContent.trim() === 'Git 版本管理');
-  // 面板的根元素是标题所在的整个区块（标题外还有两层容器）
-  return h ? h.closest('div.space-y-5') : null;
+  const h = [...d.querySelectorAll('h3')].find(x => x.textContent.trim() === '当前版本');
+  // 面板的根元素是“当前版本”所在的整个区块（上面只有一层容器）
+  return h ? h.closest('div.space-y-4') : null;
 }
 
-function closeSettings(pg) {
+/** 离开这个页面（回到对话页） */
+function leavePage(pg) {
   const d = pg.w.document;
-  const h = [...d.querySelectorAll('h2')].find(x => x.textContent.trim() === '设置');
-  const x = h && [...h.parentElement.parentElement.querySelectorAll('button')].find(b => b.querySelector('i.ph-x'));
-  if (x) x.click();
+  const chat = d.querySelector('a[href="/chat"]');
+  if (chat) chat.click();
 }
 
 /** 服务端广播一条实时事件（投递给界面上所有的连接，只有发布状态的那一条会处理它） */
@@ -175,8 +166,8 @@ await section('版本卡片', async () => {
   const w = makeWorld();
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('版本/打开 Git 版本管理面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
-  note('版本/打开 Git 版本管理面板', { ok: count(pg, '/api/git/versions') >= 1 && count(pg, '/api/git/commits') >= 1 },
+  if (!root) return note('版本/打开发布与版本页面', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
+  note('版本/打开发布与版本页面', { ok: count(pg, '/api/git/versions') >= 1 && count(pg, '/api/git/commits') >= 1 },
     `读取版本的请求 ${count(pg, '/api/git/versions')} 次、读取提交历史的请求 ${count(pg, '/api/git/commits')} 次`);
 
   const dev = root.querySelector('[data-testid="dev-version"]');
@@ -212,7 +203,7 @@ await section('提交历史', async () => {
   const w = makeWorld();
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('提交历史/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('提交历史/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const rows = () => [...root.querySelectorAll('[data-testid="commit-row"]')];
   const pageText = () => { const el = root.querySelector('[data-testid="commits-page"]'); return el ? el.textContent.trim() : ''; };
   const lastCommitsQuery = () => { const s = pg.seen.filter(x => x.path === '/api/git/commits'); return s.length ? s[s.length - 1].query : {}; };
@@ -260,7 +251,7 @@ await section('整体回退', async () => {
   const w = makeWorld();
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('整体回退/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('整体回退/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const d = pg.w.document;
   const dialog = () => d.querySelector('[data-testid="rollback-dialog"]');
   const message = () => { const el = root.querySelector('[data-testid="git-message"]'); return el ? el.textContent : ''; };
@@ -327,7 +318,7 @@ await section('发布到生产环境', async () => {
   w.status = { latest: done1, publishing: false, prodRunning: true };
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('发布/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('发布/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const confirms = [];
   pg.w.confirm = (msg) => { confirms.push(String(msg)); return true; };
   const row = id => root.querySelector(`[data-testid="publish-record"][data-id="${id}"]`);
@@ -376,7 +367,7 @@ await section('发布（已有发布在进行）', async () => {
   w.status = { latest: done, publishing: false, prodRunning: true };
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('发布 409/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('发布 409/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   pg.w.confirm = () => true;
   root.querySelector('[data-testid="publish-button"]').click();
   await sleep(600); await flush(); await sleep(100);
@@ -399,7 +390,7 @@ await section('发布（重新检查与加载更多）', async () => {
   w.status = { latest: pending, publishing: false, prodRunning: true };
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('发布记录/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('发布记录/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const rowsN = () => root.querySelectorAll('[data-testid="publish-record"]').length;
   const row3 = () => root.querySelector('[data-testid="publish-record"][data-id="pub-3"]');
 
@@ -426,7 +417,7 @@ await section('发布状态轮询', async () => {
   w.status = { latest: building, publishing: true, prodRunning: true };      // 例如在另一个窗口里发起的发布
   const pg = await open(w);
   const root = await openSection(pg);
-  if (!root) return note('轮询/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('轮询/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const button = root.querySelector('[data-testid="publish-button"]');
   const state = () => { const el = root.querySelector('[data-testid="publish-record"][data-id="pub-5"]'); return el ? el.dataset.status : 'none'; };
   const opened = state() === 'building' && !!button && button.disabled;
@@ -457,17 +448,18 @@ await section('关闭设置后停止跟踪', async () => {
   if (chatLink) { chatLink.click(); await sleep(600); }
   const sockets0 = pg.sockets.length;
   const root = await openSection(pg);
-  if (!root) return note('离开/打开面板', { ok: false }, '设置弹窗里没有找到"Git 版本管理"');
+  if (!root) return note('离开/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   await sleep(300);
   const own = () => pg.sockets.slice(sockets0);
   const tracking = own().length >= 1;
   const c0 = count(pg, '/api/publish/status');
-  closeSettings(pg);
+  const pageSockets = own();            // 离开前记下这个页面建立的连接（之后去到的对话页会建立它自己的连接，不在这里检查）
+  leavePage(pg);
   await sleep(200); await flush(); await sleep(100);
   const gone = !pg.w.document.querySelector('[data-testid="publish-button"]');
   await sleep(4700);
-  note('离开/关闭设置面板后不再轮询、实时连接已关闭', { ok: tracking && gone && count(pg, '/api/publish/status') === c0 && own().every(s => s.readyState === 3) },
-    `发布进行中建立的面板专用连接 ${own().length} 条；关闭设置后面板已卸载=${gone}；关闭后 4.7 秒内的状态读取 ${count(pg, '/api/publish/status') - c0} 次；这些连接的状态=${own().map(s => s.readyState).join(',') || '无'}（3 = 已关闭）`);
+  note('离开/离开发布与版本页面后不再轮询、实时连接已关闭', { ok: tracking && gone && count(pg, '/api/publish/status') === c0 && pageSockets.every(s => s.readyState === 3) },
+    `发布进行中建立的这个页面专用的连接 ${pageSockets.length} 条；离开页面后面板已卸载=${gone}；离开后 4.7 秒内的状态读取 ${count(pg, '/api/publish/status') - c0} 次；这些连接的状态=${pageSockets.map(s => s.readyState).join(',') || '无'}（3 = 已关闭）`);
   note('离开/运行期间没有报错', { ok: pg.problems.length === 0 }, problems(pg));
   pg.close();
 });

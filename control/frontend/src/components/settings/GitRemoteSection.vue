@@ -1,50 +1,51 @@
 <template>
   <div>
     <div class="mb-4">
-      <h3 class="font-medium text-ink-900">Git 远程仓库</h3>
-      <p class="text-xs text-ink-500 mt-0.5">配置远程仓库地址和访问令牌，支持自动推送代码</p>
-      <span v-if="remoteConfig.repoUrl || remoteConfig.hasToken" class="inline-block mt-1 text-[11px] px-2 py-0.5 bg-emerald-50 text-emerald-600 rounded-full font-medium">已配置</span>
+      <div class="flex items-center gap-2.5">
+        <h3 class="text-base font-semibold text-fg">Git 远程仓库</h3>
+        <span v-if="remoteConfig.repoUrl || remoteConfig.hasToken" class="chip border-emerald-500/30 bg-emerald-500/10 text-ok">已配置</span>
+      </div>
+      <p class="text-xs text-fg-3 mt-1 leading-5">配置远程仓库地址和访问令牌，用于把应用代码推送到远程仓库</p>
     </div>
 
     <div class="space-y-3">
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">仓库地址</label>
-        <input v-model="remoteConfig.repoUrl"
-          placeholder="https://github.com/user/repo.git"
-          class="w-full px-3 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
+        <label class="label mb-1.5" for="git-remote-url">仓库地址</label>
+        <input id="git-remote-url" v-model="remoteConfig.repoUrl"
+          placeholder="https://github.com/user/repo.git" spellcheck="false" class="input mono" />
       </div>
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">PAT Token</label>
+        <label class="label mb-1.5" for="git-remote-token">PAT Token</label>
         <div class="relative">
           <input
+            id="git-remote-token"
             :type="showToken ? 'text' : 'password'"
             v-model="remoteConfig.token"
             placeholder="ghp_xxxxxxxxxxxx"
-            class="w-full px-3 py-2 pr-9 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
-          <button @click="showToken = !showToken"
-            class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-ink-400 hover:text-ink-700 transition-colors">
-            <i :class="showToken ? 'ph ph-eye-slash' : 'ph ph-eye'" class="text-sm"></i>
+            autocomplete="off" spellcheck="false"
+            class="input mono pr-9" />
+          <button type="button" @click="showToken = !showToken" title="显示或隐藏"
+            class="icon-btn icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2">
+            <i :class="showToken ? 'ph ph-eye-slash' : 'ph ph-eye'"></i>
           </button>
         </div>
-        <p v-if="remoteConfig.hasToken && !remoteConfig.token" class="text-[11px] text-emerald-600 mt-1">
-          <i class="ph-fill ph-check-circle mr-0.5"></i>已配置（留空保持不变，输入新值可覆盖）
+        <p v-if="remoteConfig.hasToken && !remoteConfig.token" class="text-[11px] text-ok mt-1.5 flex items-start gap-1">
+          <i class="ph ph-check-circle mt-px shrink-0"></i>已配置（留空保持不变，输入新值可覆盖）
         </p>
       </div>
-      <div class="flex items-center gap-2">
-        <button @click="saveRemoteConfig"
-          :disabled="remoteSaving"
-          class="text-xs font-medium px-4 py-1.5 bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:opacity-40 transition-colors">
+      <div class="flex items-center gap-2 pt-1">
+        <button type="button" @click="saveRemoteConfig" :disabled="remoteSaving" class="btn btn-primary min-w-[5rem]">
+          <i v-if="remoteSaving" class="ph ph-circle-notch animate-spin"></i>
           {{ remoteSaving ? '保存中...' : '保存配置' }}
         </button>
-        <button @click="testPush"
-          :disabled="remotePushing || !remoteConfig.repoUrl"
-          class="text-xs font-medium px-4 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 transition-colors">
+        <button type="button" @click="testPush" :disabled="remotePushing || !remoteConfig.repoUrl" class="btn">
+          <i :class="remotePushing ? 'ph ph-circle-notch animate-spin' : 'ph ph-cloud-arrow-up'"></i>
           {{ remotePushing ? '推送中...' : '测试推送' }}
         </button>
       </div>
-      <div v-if="remoteMessage" class="p-3 rounded-lg text-xs font-medium"
-        :class="remoteMessageError ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
-        {{ remoteMessage }}
+      <div v-if="remoteMessage" class="notice" :class="remoteMessageError ? 'notice-err' : 'notice-ok'">
+        <i :class="remoteMessageError ? 'ph ph-warning-circle' : 'ph ph-check-circle'"></i>
+        <span>{{ remoteMessage }}</span>
       </div>
     </div>
   </div>

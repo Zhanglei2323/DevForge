@@ -1,103 +1,102 @@
 <template>
-  <div class="bg-paper border border-stone-200 rounded-2xl overflow-hidden flex flex-col" style="height: 600px;">
-    <!-- Toolbar -->
-    <div class="flex items-center justify-between px-4 py-2 border-b border-stone-200 bg-surface shrink-0">
+  <div class="panel overflow-hidden flex flex-col h-full min-h-0" data-testid="file-editor">
+    <!-- 工具栏 -->
+    <div class="flex items-center justify-between gap-3 h-11 px-3 border-b border-line shrink-0">
       <div class="flex items-center gap-2 min-w-0">
-        <span v-if="selectedFilePath" class="text-xs font-mono text-ink-600 truncate">{{ selectedFilePath }}</span>
-        <span v-else class="text-xs text-ink-400">选择文件以编辑</span>
-        <span v-if="isDirty" class="w-2 h-2 rounded-full bg-amber-500 shrink-0" title="未保存"></span>
+        <!-- 窄屏：目录树和编辑器各占满整个区域，用这个按钮切换（768px 以下才显示） -->
+        <button type="button" class="fe-tree-toggle icon-btn icon-btn-sm" :class="{ 'icon-btn-active': treeOnMobile }" data-testid="file-tree-toggle"
+          :title="treeOnMobile ? '收起文件列表，回到编辑器' : '打开文件列表'" @click="mobileTreeOpen = !mobileTreeOpen">
+          <i class="ph ph-sidebar-simple"></i>
+        </button>
+        <i class="ph ph-file-text text-fg-3 shrink-0"></i>
+        <span v-if="selectedFilePath" class="mono text-fg truncate">{{ selectedFilePath }}</span>
+        <span v-else class="text-xs text-fg-3"><span class="sm:hidden">选择</span><span class="hidden sm:inline">在左侧选择</span>一个文件查看或编辑</span>
+        <span v-if="isDirty" class="dot bg-warn shrink-0" title="有未保存的修改"></span>
       </div>
       <div class="flex items-center gap-1 shrink-0">
         <button
           v-if="isDirty"
+          type="button"
           @click="saveFile"
           :disabled="saving"
-          class="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition-colors"
-          :class="saving ? 'text-ink-400 bg-stone-100' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'"
+          class="btn btn-sm btn-primary"
         >
-          <i :class="saving ? 'ph ph-circle-notch animate-spin' : 'ph ph-floppy-disk'" class="text-sm"></i>
+          <i :class="saving ? 'ph ph-circle-notch animate-spin' : 'ph ph-floppy-disk'"></i>
           <span>{{ saving ? '保存中...' : '保存' }}</span>
         </button>
         <button
           v-if="selectedFilePath && isTextSelected"
+          type="button"
           @click="downloadFile(selectedFilePath)"
-          class="w-7 h-7 rounded-full flex items-center justify-center text-ink-400 hover:text-brand-600 hover:bg-brand-50 transition-colors"
+          class="icon-btn icon-btn-sm"
           title="下载"
         >
-          <i class="ph ph-download-simple text-sm"></i>
+          <i class="ph ph-download-simple"></i>
         </button>
-        <label class="flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface border border-stone-200 text-xs font-medium text-ink-600 hover:bg-paper hover:border-stone-300 cursor-pointer transition-colors">
-          <i class="ph ph-upload-simple text-sm"></i>
+        <label class="btn btn-sm cursor-pointer" title="上传到当前选中的目录（没有选中时上传到根目录）">
+          <i class="ph ph-upload-simple"></i>
           <span>上传</span>
           <input type="file" class="hidden" @change="uploadFile" />
         </label>
       </div>
     </div>
 
-    <!-- Split Pane -->
     <div class="flex flex-1 min-h-0">
-      <!-- Left: Directory Tree -->
+      <!-- 左：目录树 -->
       <div
-        class="shrink-0 border-r border-stone-200 overflow-y-auto overflow-x-hidden"
+        class="fe-tree shrink-0 border-r border-line overflow-y-auto overflow-x-hidden bg-sidebar py-1"
+        :class="{ 'is-mobile-shown': treeOnMobile }"
         :style="{ width: treeWidth + 'px' }"
+        data-testid="file-tree"
       >
-        <div v-if="treeLoading" class="flex items-center justify-center py-8 text-ink-400">
+        <div v-if="treeLoading" class="flex items-center justify-center py-8 text-fg-3">
           <i class="ph ph-circle-notch text-lg animate-spin mr-2"></i>
           <span class="text-xs">加载中...</span>
         </div>
-        <div v-else class="py-1">
-          <DirectoryTreeNode
-            v-for="childPath in rootChildren"
-            :key="childPath"
-            :item="treeNodes.get(childPath)"
-            :depth="0"
-            :selected-path="selectedFilePath"
-            :tree-nodes="treeNodes"
-            @select="onFileSelect"
-            @toggle="onToggleDir"
-          />
-        </div>
+        <DirectoryTreeNode
+          v-for="childPath in rootChildren"
+          :key="childPath"
+          :item="treeNodes.get(childPath)"
+          :depth="0"
+          :selected-path="selectedFilePath"
+          :tree-nodes="treeNodes"
+          @select="onFileSelect"
+          @toggle="onToggleDir"
+        />
       </div>
 
-      <!-- Resize Handle -->
+      <!-- 拖动调整目录树宽度 -->
       <div
-        class="w-1 shrink-0 cursor-col-resize bg-stone-200/60 hover:bg-brand-300 transition-colors"
+        class="fe-resize w-1 shrink-0 cursor-col-resize hover:bg-accent/60 transition-colors"
+        title="拖动调整宽度"
         @mousedown="startResize"
       />
 
-      <!-- Right: Editor / Binary Info / Empty -->
-      <div class="flex-1 min-w-0 relative">
-        <!-- Loading -->
-        <div v-if="fileLoading" class="absolute inset-0 flex items-center justify-center bg-surface/80 z-10">
-          <i class="ph ph-circle-notch text-2xl animate-spin text-ink-400"></i>
+      <!-- 右：编辑器 / 二进制文件信息 / 空状态 -->
+      <div class="fe-main flex-1 min-w-0 relative bg-sunken" :class="{ 'is-mobile-shown': editorOnMobile }">
+        <div v-if="fileLoading" class="absolute inset-0 flex items-center justify-center bg-sunken/80 z-10">
+          <i class="ph ph-circle-notch text-2xl animate-spin text-fg-3"></i>
         </div>
 
-        <!-- CodeMirror Editor -->
-        <div v-if="selectedFilePath && isTextSelected" ref="editorContainer" class="w-full h-full" />
+        <div v-if="selectedFilePath && isTextSelected" ref="editorContainer" class="w-full h-full"></div>
 
-        <!-- Binary File Info -->
-        <div v-else-if="selectedFilePath && !isTextSelected" class="flex flex-col items-center justify-center h-full gap-4 text-ink-400">
-          <div class="w-20 h-20 bg-stone-100 rounded-2xl flex items-center justify-center">
-            <i class="text-4xl" :class="fileIcon(selectedFile?.name || '')"></i>
-          </div>
+        <div v-else-if="selectedFilePath && !isTextSelected" class="flex flex-col items-center justify-center h-full gap-3 text-fg-3">
+          <span class="inline-flex items-center justify-center w-14 h-14 rounded-md bg-raised border border-line">
+            <i class="text-2xl" :class="fileIcon(selectedFile?.name || '')"></i>
+          </span>
           <div class="text-center">
-            <p class="text-sm font-medium text-ink-800">{{ selectedFile?.name }}</p>
-            <p class="text-xs text-ink-400 mt-1">{{ formatSize(selectedFile?.size || 0) }}</p>
-            <p class="text-xs text-ink-400 mt-0.5">二进制文件，无法编辑</p>
+            <p class="text-sm font-medium text-fg break-all">{{ selectedFile?.name }}</p>
+            <p class="text-xs text-fg-3 mt-1">{{ formatSize(selectedFile?.size || 0) }} · 二进制文件，无法在这里编辑</p>
           </div>
-          <button
-            @click="downloadFile(selectedFilePath)"
-            class="flex items-center gap-2 px-5 py-2 bg-ink-900 text-white text-sm font-medium rounded-full hover:bg-ink-800 transition-colors"
-          >
+          <button type="button" @click="downloadFile(selectedFilePath)" class="btn">
             <i class="ph ph-download-simple"></i>
             <span>下载文件</span>
           </button>
         </div>
 
-        <!-- Empty State -->
-        <div v-else class="flex flex-col items-center justify-center h-full gap-3 text-ink-400">
-          <i class="ph ph-cursor-click text-4xl text-ink-300"></i>
-          <p class="text-sm">点击左侧文件以查看或编辑</p>
+        <div v-else class="empty h-full">
+          <i class="ph ph-cursor-click"></i>
+          <p>点击左侧的文件以查看或编辑</p>
         </div>
       </div>
     </div>
@@ -105,7 +104,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import DirectoryTreeNode from './DirectoryTreeNode.vue'
 import { EditorView, basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
@@ -136,10 +135,21 @@ const fileLoading = ref(false)
 let originalContent = ''
 
 // ---- Resize State ----
-const treeWidth = ref(256)
+const treeWidth = ref(248)
 let resizing = false
 let resizeStartX = 0
 let resizeStartWidth = 0
+
+// ---- 窄屏（768px 以下）：目录树和编辑器并排放不下，改成各占满整个区域，用工具栏上的按钮切换 ----
+const narrowQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 767px)') : null
+const isNarrow = ref(!!(narrowQuery && narrowQuery.matches))
+const onNarrowChange = (e) => { isNarrow.value = e.matches }
+// 没有打开文件时默认显示目录树；打开文件后显示编辑器
+const mobileTreeOpen = ref(false)
+const treeOnMobile = computed(() => isNarrow.value && (mobileTreeOpen.value || !selectedFilePath.value))
+const editorOnMobile = computed(() => isNarrow.value && !mobileTreeOpen.value && !!selectedFilePath.value)
+// 编辑器从隐藏变为显示后重新量一遍尺寸（隐藏期间量不到）
+watch(editorOnMobile, (shown) => { if (shown && editorView) editorView.requestMeasure() })
 
 const TEXT_EXTS = new Set([
   'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue', 'json', 'css', 'scss', 'less',
@@ -173,17 +183,21 @@ function getLanguageExtension(filename) {
   }
 }
 
+// 图标用文件类型的颜色区分（只影响外观）
+const FILE_ICON_COLORS = {
+  js: 'text-warn', vue: 'text-ok', json: 'text-info', css: 'text-[#C9A6F0]', html: 'text-accent', ts: 'text-blue-400'
+}
 function fileIcon(name) {
   const ext = name.split('.').pop()?.toLowerCase()
-  if (['js', 'mjs', 'cjs'].includes(ext)) return 'ph ph-file-js text-yellow-600'
-  if (['vue'].includes(ext)) return 'ph ph-file-vue text-emerald-600'
-  if (['json'].includes(ext)) return 'ph ph-file-code text-blue-500'
-  if (['css', 'scss'].includes(ext)) return 'ph ph-file-css text-purple-500'
-  if (['html'].includes(ext)) return 'ph ph-file-html text-orange-500'
-  if (['md'].includes(ext)) return 'ph ph-file-text text-ink-500'
-  if (['ts', 'tsx'].includes(ext)) return 'ph ph-file-ts text-blue-600'
-  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) return 'ph ph-file-image text-pink-500'
-  return 'ph ph-file text-ink-400'
+  if (['js', 'mjs', 'cjs'].includes(ext)) return 'ph ph-file-js ' + FILE_ICON_COLORS.js
+  if (['vue'].includes(ext)) return 'ph ph-file-vue ' + FILE_ICON_COLORS.vue
+  if (['json'].includes(ext)) return 'ph ph-file-code ' + FILE_ICON_COLORS.json
+  if (['css', 'scss'].includes(ext)) return 'ph ph-file-css ' + FILE_ICON_COLORS.css
+  if (['html'].includes(ext)) return 'ph ph-file-html ' + FILE_ICON_COLORS.html
+  if (['md'].includes(ext)) return 'ph ph-file-text text-fg-2'
+  if (['ts', 'tsx'].includes(ext)) return 'ph ph-file-ts ' + FILE_ICON_COLORS.ts
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) return 'ph ph-file-image text-pink-400'
+  return 'ph ph-file text-fg-3'
 }
 
 function formatSize(bytes) {
@@ -261,6 +275,7 @@ async function onFileSelect(path) {
 
   selectedFilePath.value = path
   selectedFile.value = node
+  mobileTreeOpen.value = false
 
   if (isTextFile(node.name)) {
     isTextSelected.value = true
@@ -290,6 +305,81 @@ async function loadFileContent(path, filename) {
 }
 
 // ---- CodeMirror ----
+// 编辑器配色跟随 Forge Dark（只改外观）
+const CM_THEME = {
+  '&': { height: '100%', backgroundColor: '#0C0D0F', color: '#E9EBEC' },
+  '.cm-scroller': { overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace', fontSize: '13px', lineHeight: '1.65' },
+  '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, SF Mono, Menlo, Consolas, monospace', fontSize: '13px' },
+  '.cm-gutters': { backgroundColor: '#101213', color: '#6F7682', borderRight: '1px solid #26282C' },
+  '.cm-activeLine': { backgroundColor: '#16181C' },
+  '.cm-activeLineGutter': { backgroundColor: '#16181C' },
+  '.cm-cursor, .cm-dropCursor': { borderLeftColor: '#FEAD59', borderLeftWidth: '2px' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': { backgroundColor: '#35393F' },
+  '.cm-selectionMatch': { backgroundColor: '#2A211A' },
+  '.cm-searchMatch': { backgroundColor: '#4D4428' },
+  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: '#8A6238' },
+  '.cm-matchingBracket': { backgroundColor: '#35393F', outline: 'none' },
+  '.cm-foldPlaceholder': { backgroundColor: '#101213', color: '#9DA3AD', border: '1px solid #303236' },
+  '.cm-panels': { backgroundColor: '#181A1E', color: '#E9EBEC' },
+  '.cm-panels.cm-panels-top': { borderBottom: '1px solid #303236' },
+  '.cm-panels.cm-panels-bottom': { borderTop: '1px solid #303236' },
+  '.cm-textfield': { backgroundColor: '#0C0D0F', color: '#E9EBEC', border: '1px solid #303236' },
+  '.cm-button': { backgroundColor: '#1F2227', backgroundImage: 'none', color: '#E9EBEC', border: '1px solid #3E4147' },
+  '.cm-tooltip': { backgroundColor: '#1F2227', color: '#E9EBEC', border: '1px solid #3E4147' }
+}
+
+// codemirror 自带的代码高亮是给浅色背景配的色（关键字、字符串等颜色偏深），放到深色背景上看不清。
+// 不新增依赖的做法：高亮片段画出来之后读出它的颜色，太暗的按原来的色相提亮，写成一条样式规则；
+// 每种高亮只处理一次，之后的编辑、滚动、切换文件都直接用已有的规则。
+const tokenColors = (() => {
+  const lifted = new Map()        // 高亮类名 -> 提亮后的颜色
+  let sheet = null
+  function lift(rgb) {
+    const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(rgb)
+    if (!m) return ''
+    const r = +m[1] / 255, g = +m[2] / 255, b = +m[3] / 255
+    const max = Math.max(r, g, b), min = Math.min(r, g, b)
+    const l = (max + min) / 2
+    if (l >= 0.6) return ''                      // 本来就够亮
+    const d = max - min
+    const s = d === 0 ? 0 : Math.min(d / (1 - Math.abs(2 * l - 1)), 0.7)
+    let h = 0
+    if (d !== 0) {
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0)
+      else if (max === g) h = (b - r) / d + 2
+      else h = (r - g) / d + 4
+      h = Math.round(h * 60)
+    }
+    return `hsl(${h} ${Math.round(s * 100)}% 76%)`
+  }
+  return function apply(root) {
+    const spans = root.querySelectorAll('.cm-content span[class]')
+    for (const span of spans) {
+      const cls = span.getAttribute('class')
+      if (lifted.has(cls)) continue
+      const color = lift(getComputedStyle(span).color)
+      lifted.set(cls, color)
+      if (!color) continue
+      if (!sheet) {
+        const el = document.createElement('style')
+        el.setAttribute('data-forge-editor', '')
+        document.head.appendChild(el)
+        sheet = el.sheet
+      }
+      try { sheet.insertRule(`.cm-editor .cm-content .${cls}{color:${color}}`, sheet.cssRules.length) } catch {}
+    }
+  }
+})()
+
+let tokenObserver = null
+function watchTokenColors(root) {
+  if (tokenObserver) tokenObserver.disconnect()
+  if (typeof MutationObserver !== 'function') return
+  // 只在看得到的那一部分里找新的高亮片段（编辑器按可视区域渲染，滚动时会补画）
+  tokenObserver = new MutationObserver(() => { tokenColors(root) })
+  tokenObserver.observe(root, { childList: true, subtree: true })
+}
+
 function initEditor(content, filename) {
   destroyEditor()
   originalContent = content
@@ -311,12 +401,7 @@ function initEditor(content, filename) {
           isDirty.value = editorView.state.doc.toString() !== originalContent
         }
       }),
-      EditorView.theme({
-        '&': { height: '100%' },
-        '.cm-scroller': { overflow: 'auto' },
-        '.cm-content': { fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace', fontSize: '13px' },
-        '.cm-gutters': { background: '#fafaf9', borderRight: '1px solid #e7e5e4' }
-      })
+      EditorView.theme(CM_THEME)
     ]
   })
 
@@ -324,9 +409,12 @@ function initEditor(content, filename) {
     state,
     parent: editorContainer.value
   })
+  watchTokenColors(editorContainer.value)
+  tokenColors(editorContainer.value)
 }
 
 function destroyEditor() {
+  if (tokenObserver) { tokenObserver.disconnect(); tokenObserver = null }
   if (editorView) {
     editorView.destroy()
     editorView = null
@@ -422,7 +510,7 @@ function startResize(e) {
 function onResize(e) {
   if (!resizing) return
   const delta = e.clientX - resizeStartX
-  treeWidth.value = Math.max(150, Math.min(500, resizeStartWidth + delta))
+  treeWidth.value = Math.max(180, Math.min(480, resizeStartWidth + delta))
 }
 
 function stopResize() {
@@ -441,11 +529,27 @@ function handleBeforeUnload(e) {
 
 onMounted(() => {
   loadRoot()
+  if (narrowQuery) narrowQuery.addEventListener('change', onNarrowChange)
   window.addEventListener('beforeunload', handleBeforeUnload)
 })
 
 onUnmounted(() => {
   destroyEditor()
+  if (narrowQuery) narrowQuery.removeEventListener('change', onNarrowChange)
   window.removeEventListener('beforeunload', handleBeforeUnload)
 })
 </script>
+
+<style scoped>
+/* 切换目录树的按钮：只在窄屏显示 */
+.fe-tree-toggle { display: none; }
+
+/* 窄屏：目录树和编辑器各占满整个区域（同一时间只显示一个） */
+@media (max-width: 767px) {
+  .fe-tree-toggle { display: inline-flex; }
+  .fe-resize { display: none; }
+  .fe-tree, .fe-main { display: none; }
+  .fe-tree.is-mobile-shown { display: block; width: 100% !important; border-right: 0; }
+  .fe-main.is-mobile-shown { display: block; }
+}
+</style>

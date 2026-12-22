@@ -1,5 +1,6 @@
 <template>
-  <div class="fixed inset-0 bottom-[60px] flex flex-col bg-stone-100">
+  <!-- TASK-06：画板放在控制台的工作区里（顶栏和左侧导航保持可见）；原来是铺满整个窗口、底部让出旧版浮动导航的位置 -->
+  <div class="absolute inset-0 flex flex-col bg-stone-100">
     <CanvasToolbar
       :projects="projects"
       :activeProject="activeProject"

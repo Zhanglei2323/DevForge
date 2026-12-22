@@ -147,8 +147,8 @@ async function startTask(pg) {
 
 await check('进入/没有指定应用时给出说明', { location: '/visual-edit' }, async ({ pg }) => {
   const shown = await until(() => body(pg).includes('还没有选择应用'));
-  // 底部导航上也一直有指向 / 的链接，所以按文字找说明区域里的那个"返回页面集合"
-  const back = [...pg.w.document.querySelectorAll('a[href="/"]')].some((a) => a.textContent.includes('返回页面集合'));
+  // TASK-06：左侧导航和这个说明里都有指向 / 的链接，按文字找说明区域里的那个“返回项目”（原来叫“返回页面集合”）
+  const back = [...pg.w.document.querySelectorAll('a[href="/"]')].some((a) => a.textContent.includes('返回项目'));
   record('进入/没有指定应用时给出说明', shown && !iframeOf(pg) && back,
     `说明=${shown}；没有加载 iframe=${!iframeOf(pg)}；说明里有返回入口=${back}`);
 });

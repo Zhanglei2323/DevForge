@@ -1,562 +1,343 @@
 <template>
-  <section class="flex-1 flex flex-col h-full relative bg-paper shadow-[-10px_0_30px_rgba(0,0,0,0.02)] sm:rounded-tl-[2.5rem] overflow-hidden border-l border-stone-100">
-    <!-- Header -->
-    <header class="h-16 flex items-center px-6 justify-between shrink-0 bg-paper/90 backdrop-blur-sm z-10">
-      <div class="flex items-center gap-3 min-w-0">
-        <button @click="$emit('toggle-sidebar')" class="sm:hidden p-2 -ml-2 text-ink-500 hover:bg-stone-100 rounded-full transition-colors">
-          <i class="ph ph-list text-xl"></i>
-        </button>
-        <h3 class="font-serif font-medium text-ink-900 text-lg truncate">{{ chatTitle }}</h3>
-      </div>
-      <!-- 头部操作区（模型配置、置顶、归档等，由对话页提供） -->
-      <div class="flex items-center gap-1.5 shrink-0">
+  <section class="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-bg">
+    <!-- 头部：会话标题，右侧是模型配置、置顶、归档和面板开关 -->
+    <header class="chat-head">
+      <button type="button" class="icon-btn icon-btn-sm md:hidden" @click="$emit('toggle-sidebar')" title="会话列表"><i class="ph ph-list"></i></button>
+      <button type="button" class="icon-btn icon-btn-sm hidden md:inline-flex" @click="$emit('toggle-sidebar')"
+        :title="listCollapsed ? '展开会话列表' : '收起会话列表'" data-testid="toggle-list"><i class="ph ph-sidebar-simple"></i></button>
+      <i class="ph ph-chat-teardrop-text text-fg-3 text-base shrink-0 ml-1 hidden sm:block"></i>
+      <h3 class="chat-title" data-testid="chat-title" :title="chatTitle">{{ chatTitle }}</h3>
+      <div class="ml-auto flex items-center gap-0.5 shrink-0">
         <slot name="header-actions"></slot>
+        <span class="v-divider mx-1 hidden lg:block" style="height: 18px"></span>
+        <button type="button" class="icon-btn icon-btn-sm hidden lg:inline-flex" :class="{ 'icon-btn-active': contextOpen }"
+          @click="$emit('toggle-context')" :title="contextOpen ? '收起会话上下文' : '展开会话上下文'" data-testid="toggle-context">
+          <i class="ph ph-sidebar"></i>
+        </button>
       </div>
     </header>
 
-    <!-- Messages -->
-    <div ref="msgsRef" class="flex-1 overflow-y-auto px-4 sm:px-10 py-6 space-y-8 pb-40">
-      <!-- Empty: no conversation selected -->
-      <div v-if="!conversationId" class="h-full flex flex-col items-center justify-center text-ink-500">
-        <div class="w-12 h-12 mb-4 text-brand-500 opacity-80">
-          <i class="ph-duotone ph-sparkle text-5xl"></i>
+    <!-- 消息 -->
+    <div ref="msgsRef" class="thread overflow-y-auto" data-testid="chat-thread">
+      <div class="thread-inner">
+        <!-- 还没有选择对话 -->
+        <div v-if="!conversationId" class="thread-empty">
+          <BrandMark :size="44" />
+          <p class="empty-title mt-4">开始与 DevForge 协作</p>
+          <p class="mt-1">在左侧选择一个对话，或新建一个对话，描述你想构建的界面或功能</p>
         </div>
-        <p class="font-serif text-lg text-ink-800">开始与 Claude Code 协作</p>
-        <p class="text-sm mt-2 text-ink-400">描述你想构建的界面或功能</p>
-      </div>
 
-      <!-- Empty: conversation selected but no messages -->
-      <div v-else-if="!messages.length" class="h-full flex flex-col items-center justify-center text-ink-500">
-        <div class="w-12 h-12 mb-4 text-brand-500 opacity-80">
-          <i class="ph-duotone ph-sparkle text-5xl"></i>
+        <!-- 对话里还没有消息 -->
+        <div v-else-if="!messages.length && !isProcessing" class="thread-empty">
+          <BrandMark :size="44" />
+          <p class="empty-title mt-4">描述你想创建的交互页面</p>
+          <p class="mt-1">例如：创建一个待办事项管理页面</p>
         </div>
-        <p class="font-serif text-lg text-ink-800">描述你想创建的交互页面</p>
-        <p class="text-sm mt-2 text-ink-400">例如：创建一个待办事项管理页面</p>
-      </div>
 
-      <!-- Messages list -->
-      <template v-for="m in messages" :key="m.id">
-        <!-- System message -->
-        <div v-if="m.role === 'system'" class="flex justify-center my-6 animate-fade-in-up">
-          <div class="bg-surface border border-stone-200 text-ink-500 text-xs px-4 py-2 rounded-full flex items-center gap-2 shadow-sm font-mono">
-            <i class="ph-duotone ph-file-code"></i>
-            {{ m.content }}
+        <template v-for="m in messages" :key="m.id">
+          <!-- 系统提示：没有被接收的消息、出错的原因 -->
+          <div v-if="m.role === 'system'" class="flex justify-center my-2">
+            <div class="sys-note" :class="{ 'is-error': String(m.id).startsWith('err-') || /^(出错|消息没有被接收)/.test(m.content || '') }">
+              <i class="ph ph-info"></i><span>{{ m.content }}</span>
+            </div>
           </div>
-        </div>
 
-        <!-- User message -->
-        <div v-else-if="m.role === 'user'" class="flex justify-end animate-fade-in-up">
-          <div class="max-w-[85%] sm:max-w-[70%] bg-surface border text-ink-900 px-6 py-4 rounded-3xl rounded-tr-md shadow-sm"
-            :class="queuedMessageIds.includes(m.id) ? 'border-amber-300 bg-amber-50/30' : 'border-stone-200'">
-            <!-- Canvas context cards -->
-            <div v-if="getCanvasContext(m.attachments).length" class="flex flex-wrap gap-1.5 mb-2">
+          <!-- 用户消息：略高于背景的矩形区域 -->
+          <div v-else-if="m.role === 'user'" class="msg-user" :class="{ 'is-queued': queuedMessageIds.includes(m.id) }">
+            <div class="who">
+              <span class="avatar-user">{{ userInitial }}</span>
+              <span class="who-name">{{ userLabel }}</span>
+              <span class="who-time">{{ fmtTime(m.created_at) }}</span>
+            </div>
+            <div v-if="getCanvasContext(m.attachments).length" class="flex flex-wrap gap-1.5 mt-2">
               <template v-for="(ctx, i) in getCanvasContext(m.attachments)" :key="'ctx-' + i">
-                <span v-if="ctx.type === 'canvas_app'"
-                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium bg-brand-50 text-brand-600 border border-brand-100">
-                  <i class="ph ph-browser text-xs"></i>
-                  {{ ctx.title || ctx.route }}
-                </span>
-                <span v-else-if="ctx.type === 'canvas_image'"
-                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium bg-violet-50 text-violet-600 border border-violet-100">
-                  <i class="ph ph-image text-xs"></i>
-                  {{ ctx.name }}
-                </span>
-                <span v-else-if="ctx.type === 'canvas_file'"
-                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium bg-stone-100 text-ink-600 border border-stone-200">
-                  <i class="ph ph-file text-xs"></i>
-                  {{ ctx.name }}
-                </span>
-                <span v-else-if="ctx.type === 'canvas_text'"
-                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium bg-stone-100 text-ink-500 border border-stone-200">
-                  <i class="ph ph-text-aa text-xs"></i>
-                  文本片段
-                </span>
-                <span v-else-if="ctx.type === 'canvas_request'"
-                  class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium bg-stone-100 text-ink-500 border border-stone-200">
-                  <i class="ph ph-lightning text-xs"></i>
-                  {{ (ctx.prompt || '').slice(0, 20) }}...
-                </span>
+                <span v-if="ctx.type === 'canvas_app'" class="chip border-brand-300 bg-accent-tint text-accent"><i class="ph ph-browser"></i>{{ ctx.title || ctx.route }}</span>
+                <span v-else-if="ctx.type === 'canvas_image'" class="chip border-violet-200 bg-violet-50 text-violet-400"><i class="ph ph-image"></i>{{ ctx.name }}</span>
+                <span v-else-if="ctx.type === 'canvas_file'" class="chip"><i class="ph ph-file"></i>{{ ctx.name }}</span>
+                <span v-else-if="ctx.type === 'canvas_text'" class="chip"><i class="ph ph-text-aa"></i>文本片段</span>
+                <span v-else-if="ctx.type === 'canvas_request'" class="chip"><i class="ph ph-lightning"></i>{{ (ctx.prompt || '').slice(0, 20) }}…</span>
               </template>
             </div>
-            <!-- @ 提及的 apps 和 skills -->
-            <div v-if="getMentions(m.attachments).length" class="flex flex-wrap gap-1.5 mb-2">
-              <span v-for="mention in getMentions(m.attachments)" :key="mention.type + '-' + (mention.id || mention.name)"
-                class="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border"
-                :class="mention.type === 'mention_skill'
-                  ? 'bg-amber-50 text-amber-600 border-amber-100'
-                  : mention.type === 'mention_style'
-                    ? 'bg-violet-50 text-violet-600 border-violet-100'
-                    : 'bg-brand-50 text-brand-600 border-brand-100'">
-                <i :class="mention.type === 'mention_skill' ? 'ph ph-lightning' : mention.type === 'mention_style' ? 'ph ph-paint-brush' : 'ph ph-browser'" class="text-xs"></i>
+            <!-- @ 引用的页面、Skill 和 UI 风格 -->
+            <div v-if="getMentions(m.attachments).length" class="flex flex-wrap gap-1.5 mt-2">
+              <span v-for="mention in getMentions(m.attachments)" :key="mention.type + '-' + (mention.id || mention.name)" class="chip"
+                :class="mention.type === 'mention_skill' ? 'border-amber-200 bg-amber-50 text-warn' : mention.type === 'mention_style' ? 'border-violet-200 bg-violet-50 text-violet-400' : 'border-brand-300 bg-accent-tint text-accent'">
+                <i :class="mention.type === 'mention_skill' ? 'ph ph-lightning' : mention.type === 'mention_style' ? 'ph ph-palette' : 'ph ph-browser'"></i>
                 {{ mention.type === 'mention_skill' ? mention.name : mention.type === 'mention_style' ? mention.name : mention.title }}
               </span>
             </div>
-            <!-- Attachments -->
-            <div v-if="getFileAttachments(m.attachments).length" class="flex flex-wrap gap-2 mb-2">
-              <a v-for="(att, i) in getFileAttachments(m.attachments)" :key="i"
-                :href="downloadUrl(att)" :download="att.name"
-                class="flex items-center gap-1.5 bg-stone-100 hover:bg-stone-200 rounded-lg px-2.5 py-1.5 text-xs text-ink-600 transition-colors cursor-pointer">
-                <i :class="attIcon(att)" class="text-sm"></i>
-                <span class="max-w-[150px] truncate">{{ att.name }}</span>
-                <i class="ph ph-download-simple text-xs text-ink-300"></i>
+            <div v-if="getFileAttachments(m.attachments).length" class="flex flex-wrap gap-1.5 mt-2">
+              <a v-for="(att, i) in getFileAttachments(m.attachments)" :key="i" :href="downloadUrl(att)" :download="att.name" class="file-chip">
+                <i :class="attIcon(att)" class="text-base"></i><span class="truncate max-w-[180px]">{{ att.name }}</span>
               </a>
             </div>
-            <!-- Text content -->
-            <div v-if="m.content" class="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
-              {{ m.content }}
-            </div>
-            <!-- 排队中标签 + 删除按钮 -->
-            <div v-if="queuedMessageIds.includes(m.id)" class="flex items-center justify-between mt-2 pt-2 border-t border-amber-200">
-              <span class="inline-flex items-center gap-1.5 text-xs text-amber-600 font-medium">
-                <i class="ph ph-clock text-sm"></i>
-                排队中
-              </span>
-              <button @click="emit('remove-queued', m.id)"
-                class="inline-flex items-center gap-1 text-xs text-ink-400 hover:text-red-500 hover:bg-red-50 px-2 py-1 rounded-full transition-colors"
-                title="移除排队">
-                <i class="ph ph-x text-sm"></i>
-                移除
-              </button>
+            <div v-if="m.content" class="msg-body mt-2">{{ m.content }}</div>
+            <!-- 排队中：可以移除 -->
+            <div v-if="queuedMessageIds.includes(m.id)" class="flex items-center justify-between mt-3 pt-2.5 border-t border-amber-200/60">
+              <span class="inline-flex items-center gap-1.5 text-xs text-warn font-medium"><i class="ph ph-clock text-sm"></i>排队中</span>
+              <button type="button" @click="emit('remove-queued', m.id)" class="btn btn-sm btn-ghost" title="移除排队"><i class="ph ph-x"></i>移除</button>
             </div>
           </div>
-        </div>
 
-        <!-- Assistant message -->
-        <div v-else class="group/msg flex gap-4 animate-fade-in-up max-w-[90%] sm:max-w-[80%]">
-          <div class="relative shrink-0 mt-1">
-            <div class="w-8 h-8 rounded-full bg-brand-50 flex items-center justify-center text-brand-600 border border-brand-100">
-              <i class="ph-fill ph-sparkle"></i>
+          <!-- AI 回复：自然文档排版，工具调用默认折叠 -->
+          <div v-else class="msg-ai">
+            <!-- 头像直接写成一段 SVG（与 BrandMark 同一条 Logo 路径）：历史消息里每条回复都有一个，
+                 用组件的话长对话一打开就要创建几百个组件实例 -->
+            <div class="ai-avatar" aria-hidden="true">
+              <svg :width="AI_AVATAR_LOGO" :height="AI_AVATAR_LOGO" :viewBox="LOGO_VIEWBOX" :fill="BRAND_ACCENT"><path :d="LOGO_PATH" /></svg>
             </div>
-            <!-- 收藏按钮：hover 时显示在头像右上角 -->
-            <button @click="emit('toggle-watch-msg', m.id)"
-              class="absolute -top-1.5 -right-1.5 w-5 h-5 flex items-center justify-center rounded-full transition-all duration-200 bg-white shadow-sm"
-              :class="watchMsgIds.includes(m.id)
-                ? 'text-violet-400 opacity-100'
-                : 'text-ink-300 opacity-0 group-hover/msg:opacity-100 hover:text-violet-400'"
-              :title="watchMsgIds.includes(m.id) ? '取消待查看' : '标记待查看'">
-              <i :class="watchMsgIds.includes(m.id) ? 'ph-fill ph-bookmark-simple' : 'ph ph-bookmark-simple'" class="text-xs"></i>
-            </button>
-          </div>
-          <div class="flex flex-col min-w-0 relative">
-            <span class="text-sm font-serif font-semibold text-ink-900 mb-1">Claude</span>
-            <div v-if="m.content" class="text-ink-800 text-[15px] leading-relaxed break-words prose-chat" v-html="renderedMsg(m)">
-            </div>
-            <!-- Raw output collapsible (execution log) -->
-            <div v-if="m.raw_output && m.raw_output !== m.content" class="mt-2">
-              <button @click="toggleRawOutput(m.id, m)"
-                class="flex items-center gap-1.5 text-xs text-ink-400 hover:text-ink-600 transition-colors py-1">
-                <i :class="expandedRawOutputs.has(m.id) ? 'ph ph-caret-down' : 'ph ph-caret-right'" class="text-[10px]"></i>
-                <i class="ph ph-terminal text-sm"></i>
-                <span>执行日志</span>
-              </button>
-              <div v-if="expandedRawOutputs.has(m.id)"
-                class="mt-1.5 bg-stone-950 border border-stone-800 rounded-xl px-4 py-3 text-[13px] leading-relaxed max-h-[500px] overflow-y-auto font-mono">
-                <template v-for="(entry, ei) in parsedRaw(m)" :key="ei">
-                  <!-- Tool call -->
-                  <div v-if="entry.type === 'tool'" class="py-1.5 border-b border-stone-800/50 last:border-0">
-                    <div class="flex items-center gap-2">
-                      <i class="ph-bold ph-terminal-window text-emerald-400 text-xs"></i>
-                      <span class="text-emerald-400 font-semibold text-xs">{{ entry.tool }}</span>
-                      <span v-if="entry.isError" class="text-red-400 text-[11px]">失败</span>
-                    </div>
-                    <div v-if="entry.input" class="mt-1 text-stone-400 text-[12px] pl-5 break-all">{{ entry.input }}</div>
-                  </div>
-                  <!-- Tool result -->
-                  <div v-else-if="entry.type === 'result'" class="py-1 pl-5">
-                    <div class="text-stone-500 text-[12px] break-all max-h-24 overflow-hidden" :class="entry.isError ? 'text-red-400/80' : ''">{{ entry.content }}</div>
-                  </div>
-                  <!-- Text output -->
-                  <div v-else-if="entry.type === 'text'" class="py-1.5 text-stone-300 text-[12px] whitespace-pre-wrap break-words border-b border-stone-800/50 last:border-0">{{ entry.content }}</div>
-                </template>
+            <div class="flex flex-col min-w-0 flex-1">
+              <div class="who">
+                <span class="who-name">DevForge</span>
+                <span class="who-time">{{ fmtTime(m.created_at) }}</span>
               </div>
-            </div>
-            <!-- File attachments -->
-            <div v-if="m.attachments && m.attachments.length" class="mt-3 flex flex-col gap-3">
-              <!-- Creation cards (page/skill) -->
-              <template v-for="(att, i) in m.attachments" :key="'card-' + i">
-                <div v-if="att.type === 'page_created'" class="flex items-start gap-3 bg-blue-50/60 rounded-2xl px-4 py-3 border border-blue-100 max-w-xs">
-                  <div class="w-9 h-9 rounded-xl bg-blue-100 flex items-center justify-center text-blue-500 shrink-0 mt-0.5">
-                    <i class="ph-duotone ph-browser text-lg"></i>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="text-xs text-blue-500 font-medium mb-0.5">已创建交互页面</div>
-                    <div class="text-sm text-ink-900 font-semibold">{{ att.name }}</div>
-                    <a :href="appUrl + att.route" target="_blank"
-                       class="text-xs text-blue-400 hover:text-blue-600 flex items-center gap-1 mt-1 transition-colors">
-                      {{ att.route }}
-                      <i class="ph ph-arrow-square-out text-[10px]"></i>
-                    </a>
-                  </div>
-                </div>
-                <div v-else-if="att.type === 'skill_created'" class="flex items-start gap-3 bg-amber-50/60 rounded-2xl px-4 py-3 border border-amber-100 max-w-xs">
-                  <div class="w-9 h-9 rounded-xl bg-amber-100 flex items-center justify-center text-amber-500 shrink-0 mt-0.5">
-                    <i class="ph-duotone ph-lightning text-lg"></i>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="text-xs text-amber-500 font-medium mb-0.5">已创建 Skill</div>
-                    <div class="text-sm text-ink-900 font-semibold">{{ att.name }}</div>
-                    <div class="text-xs text-ink-500 mt-1 leading-relaxed">{{ att.description }}</div>
-                  </div>
-                </div>
-                <div v-else-if="att.type === 'auth_created'" class="flex items-start gap-3 bg-emerald-50/60 rounded-2xl px-4 py-3 border border-emerald-100 max-w-xs">
-                  <div class="w-9 h-9 rounded-xl bg-emerald-100 flex items-center justify-center text-emerald-500 shrink-0 mt-0.5">
-                    <i class="ph-duotone ph-key text-lg"></i>
-                  </div>
-                  <div class="min-w-0">
-                    <div class="text-xs text-emerald-500 font-medium mb-0.5">页面鉴权凭据</div>
-                    <div class="text-sm text-ink-900 font-semibold">{{ att.route }}</div>
-                    <div class="text-xs text-ink-500 mt-1.5 space-y-0.5">
-                      <div class="flex items-center gap-1.5">
-                        <span class="text-ink-400">用户名:</span>
-                        <code class="bg-emerald-100/80 px-1.5 py-0.5 rounded text-ink-700 font-mono">{{ att.username }}</code>
+              <div v-if="m.content" class="msg-body prose-chat mt-1.5" v-html="renderedMsg(m)"></div>
+
+              <!-- 执行日志（原始输出）：默认折叠，展开时才解析、才取完整内容 -->
+              <div v-if="m.raw_output && m.raw_output !== m.content" class="mt-3">
+                <button type="button" @click="toggleRawOutput(m.id, m)" class="log-toggle" :data-open="expandedRawOutputs.has(m.id) ? '1' : '0'">
+                  <i :class="expandedRawOutputs.has(m.id) ? 'ph ph-caret-down' : 'ph ph-caret-right'" class="text-xs"></i>
+                  <i class="ph ph-terminal-window text-base"></i>
+                  <span>执行日志</span>
+                  <span class="text-fg-3 font-normal">工具调用与原始输出</span>
+                </button>
+                <div v-if="expandedRawOutputs.has(m.id)" class="log-panel">
+                  <template v-for="(entry, ei) in parsedRaw(m)" :key="ei">
+                    <div v-if="entry.type === 'tool'" class="log-tool">
+                      <div class="flex items-center gap-2">
+                        <i class="ph ph-terminal-window text-ok text-sm"></i>
+                        <span class="text-ok font-semibold text-xs">{{ entry.tool }}</span>
+                        <span v-if="entry.isError" class="text-err text-[11px]">失败</span>
                       </div>
-                      <div class="flex items-center gap-1.5">
-                        <span class="text-ink-400">密码:</span>
-                        <code class="bg-emerald-100/80 px-1.5 py-0.5 rounded text-ink-700 font-mono">{{ att.password }}</code>
-                        <button @click.stop="copyToClipboard(att.password)" class="w-5 h-5 flex items-center justify-center text-emerald-400 hover:text-emerald-600 transition-colors" title="复制密码">
-                          <i class="ph ph-copy text-xs"></i>
-                        </button>
-                      </div>
+                      <div v-if="entry.input" class="mt-0.5 pl-[22px] text-fg-2 text-xs break-all">{{ entry.input }}</div>
                     </div>
-                  </div>
+                    <div v-else-if="entry.type === 'result'" class="py-1 pl-[22px]">
+                      <div class="text-fg-3 text-xs break-all max-h-24 overflow-hidden" :class="entry.isError ? 'text-err' : ''">{{ entry.content }}</div>
+                    </div>
+                    <div v-else-if="entry.type === 'text'" class="py-1.5 text-fg-2 text-xs whitespace-pre-wrap break-words border-b border-line-0 last:border-0">{{ entry.content }}</div>
+                  </template>
+                  <div v-if="!parsedRaw(m).length" class="text-fg-3 text-xs py-1">原始输出里没有工具调用记录</div>
+                </div>
+              </div>
+
+              <!-- 这次回复产生的页面、Skill、凭据 -->
+              <template v-for="(att, i) in createdAttachments(m.attachments)" :key="'card-' + i">
+                <a v-if="att.type === 'page_created'" :href="appUrl + att.route" target="_blank" rel="noopener" class="result-item">
+                  <i class="ph ph-browser text-accent"></i><span class="text-fg-2">已创建页面</span>
+                  <span class="text-fg font-medium">{{ att.name }}</span><code class="mono text-fg-3">{{ att.route }}</code><i class="ph ph-arrow-square-out text-xs text-fg-3"></i>
+                </a>
+                <div v-else-if="att.type === 'skill_created'" class="result-item">
+                  <i class="ph ph-lightning text-warn"></i><span class="text-fg-2">已创建 Skill</span>
+                  <span class="text-fg font-medium">{{ att.name }}</span><span v-if="att.description" class="text-fg-3 truncate max-w-[24rem]">{{ att.description }}</span>
+                </div>
+                <div v-else-if="att.type === 'auth_created'" class="result-item">
+                  <i class="ph ph-key text-ok"></i><span class="text-fg-2">页面鉴权凭据</span><code class="mono text-fg-3">{{ att.route }}</code>
+                  <span class="text-fg-3">账号 <code class="mono text-fg">{{ att.username }}</code></span>
+                  <button type="button" class="text-fg-2 hover:text-fg inline-flex items-center gap-1 cursor-pointer" @click.stop="copyText(att.password, '密码已复制')" title="复制密码">
+                    密码 <code class="mono text-fg">{{ att.password }}</code><i class="ph ph-copy text-xs"></i>
+                  </button>
                 </div>
               </template>
-              <!-- File attachments trigger -->
-              <button v-if="getFileAttachments(m.attachments).length"
-                @click="openFileDrawer(m.id)"
-                class="flex items-center gap-2 bg-stone-50 hover:bg-stone-100 rounded-xl px-3.5 py-2.5 border border-stone-200 hover:border-stone-300 transition-all duration-200 cursor-pointer group/files">
-                <i class="ph-duotone ph-files text-lg text-ink-400 group-hover/files:text-brand-500 transition-colors"></i>
-                <span class="text-sm text-ink-600 group-hover/files:text-ink-800 transition-colors">{{ getFileAttachments(m.attachments).length }} 个文件</span>
-                <i class="ph ph-caret-up text-xs text-ink-300 group-hover/files:text-ink-500 transition-colors"></i>
+              <button v-if="getFileAttachments(m.attachments).length" type="button" class="result-item" @click="openFileDrawer(m.id)" title="查看这条回复附带的文件">
+                <i class="ph ph-files text-info"></i><span class="text-fg-2">附件</span><span class="text-fg font-medium">{{ getFileAttachments(m.attachments).length }} 个文件</span>
               </button>
+
+              <!-- 回复下方的操作：复制、标记待查看 -->
+              <div v-if="m.content" class="msg-actions">
+                <button type="button" class="icon-btn icon-btn-sm" :class="{ 'text-ok': copiedId === m.id }" :title="copiedId === m.id ? '已复制' : '复制这条回复'" @click="copyText(m.content, '', m.id)">
+                  <i :class="copiedId === m.id ? 'ph ph-check' : 'ph ph-copy'" class="text-base"></i>
+                </button>
+                <button type="button" class="icon-btn icon-btn-sm" :class="{ 'icon-btn-active': watchMsgIds.includes(m.id) }" @click="emit('toggle-watch-msg', m.id)"
+                  :title="watchMsgIds.includes(m.id) ? '取消待查看' : '标记为待查看'">
+                  <i :class="watchMsgIds.includes(m.id) ? 'ph ph-bookmark-simple' : 'ph ph-bookmark-simple'" class="text-base"></i>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      </template>
+        </template>
 
-      <!-- Streaming output (real-time Claude execution) -->
-      <div v-if="isProcessing" class="flex gap-4 animate-fade-in-up max-w-[90%] sm:max-w-[80%]">
-        <div class="shrink-0 mt-1">
-          <div class="w-8 h-8 rounded-full bg-brand-50 flex items-center justify-center text-brand-600 border border-brand-100">
-            <i class="ph-fill ph-sparkle"></i>
+        <!-- 任务进行中：真实的任务状态与实时输出 -->
+        <div v-if="isProcessing" class="msg-ai">
+          <div class="ai-avatar"><BrandMark :size="26" /></div>
+          <div class="flex flex-col min-w-0 flex-1">
+            <div class="who">
+              <span class="who-name">DevForge</span>
+              <i class="ph ph-circle-notch animate-spin text-accent text-sm ml-1"></i>
+              <span v-if="processingNote" class="text-xs text-warn">{{ processingNote }}</span>
+              <button type="button" @click="emit('cancel')" class="btn btn-sm ml-auto" title="中断任务"><i class="ph ph-stop"></i>停止</button>
+            </div>
+            <!-- Flow 模式的步骤（只显示任务实际报告的步骤和状态） -->
+            <div v-if="flowState" class="mt-3 space-y-1.5">
+              <div class="flex items-center gap-2 text-xs">
+                <span class="chip" :class="flowState.phase === 'done' ? 'border-emerald-200 bg-emerald-50 text-ok' : 'border-brand-300 bg-accent-tint text-accent'">
+                  <i class="ph ph-flow-arrow"></i>{{ flowState.phase === 'planning' ? '规划中' : flowState.phase === 'compiling' ? '编译中' : flowState.phase === 'executing' ? '执行中' : '完成' }}
+                </span>
+                <span v-if="flowState.steps.length" class="text-fg-3 font-medium tabular-nums">{{ flowState.steps.filter(s => s.status === 'completed').length }}/{{ flowState.steps.length }}</span>
+              </div>
+              <div v-if="flowState.steps.length" class="flex flex-col gap-0.5 text-[13px]">
+                <span v-for="s in flowState.steps" :key="s.id" class="flex items-center gap-2 leading-5"
+                  :class="s.status === 'completed' ? 'text-fg-3' : s.status === 'failed' ? 'text-err' : s.status === 'running' ? 'text-fg' : 'text-fg-2'">
+                  <i :class="s.status === 'completed' ? 'ph ph-check-circle text-ok' : s.status === 'failed' ? 'ph ph-x-circle text-err' : s.status === 'running' ? 'ph ph-circle-notch animate-spin text-accent' : 'ph ph-circle-dashed text-fg-3'" class="text-sm"></i>
+                  <span :class="s.status === 'completed' ? 'line-through' : ''">{{ s.description }}</span>
+                </span>
+              </div>
+            </div>
+            <!-- 任务清单里的进度（来自任务自己的待办清单，不是推测的百分比） -->
+            <div v-else-if="todoItems.length" class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span class="text-fg-3 font-medium tabular-nums">进度 {{ todoItems.filter(t => t.done).length }}/{{ todoItems.length }}</span>
+              <template v-for="(item, i) in todoItems" :key="i">
+                <span class="flex items-center gap-1" :class="item.done ? 'text-fg-3' : 'text-fg-2'">
+                  <i :class="item.done ? 'ph ph-check-circle text-ok' : 'ph ph-circle-dashed text-fg-3 animate-pulse'" class="text-sm"></i>
+                  <span :class="item.done ? 'line-through' : ''">{{ item.text }}</span>
+                </span>
+              </template>
+            </div>
+            <!-- 实时输出单独成一个组件：每来一片只更新这里，上面的历史消息不跟着重新渲染（F7） -->
+            <ChatStreamBody ref="streamingRef" :processing-note="processingNote" />
           </div>
         </div>
-        <div class="flex flex-col min-w-0 flex-1">
-          <div class="flex items-center gap-2 mb-1">
-            <span class="text-sm font-serif font-semibold text-ink-900">Claude</span>
-            <i class="ph-duotone ph-circle-notch animate-spin text-brand-500 text-xs"></i>
-            <button @click="emit('cancel')" class="ml-auto w-6 h-6 flex items-center justify-center text-ink-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-colors" title="中断任务">
-              <i class="ph-bold ph-stop text-xs"></i>
+      </div>
+    </div>
+
+    <!-- 输入区 -->
+    <div v-if="conversationId" class="composer-wrap">
+      <div class="composer panel" @dragenter.prevent="dragCounter++; isDragging = true" @dragover.prevent
+        @dragleave.prevent="dragCounter--; if (dragCounter <= 0) { dragCounter = 0; isDragging = false }" @drop.prevent="onDrop">
+        <div v-if="isDragging" class="drag-overlay"><i class="ph ph-upload-simple text-lg"></i><span>释放以添加文件</span></div>
+
+        <!-- 已选择的页面、Skill、UI 风格 -->
+        <div v-if="selectedApps.length || selectedSkills.length || selectedStyles.length" class="flex flex-wrap gap-1.5 px-3 pt-3">
+          <span v-for="app in selectedApps" :key="app.id" class="chip border-brand-300 bg-accent-tint text-accent">
+            <i class="ph ph-browser"></i>{{ app.title }}
+            <button type="button" @click="removeApp(app.id)" class="cursor-pointer hover:text-fg" title="移除"><i class="ph ph-x"></i></button>
+          </span>
+          <span v-for="skill in selectedSkills" :key="skill.name" class="chip border-amber-200 bg-amber-50 text-warn">
+            <i class="ph ph-lightning"></i>{{ skill.name }}
+            <button type="button" @click="removeSkill(skill.name)" class="cursor-pointer hover:text-fg" title="移除"><i class="ph ph-x"></i></button>
+          </span>
+          <span v-for="style in selectedStyles" :key="'style-' + style.name" class="chip border-violet-200 bg-violet-50 text-violet-400">
+            <i class="ph ph-palette"></i>{{ style.name }}
+            <button type="button" @click="removeStyle(style.name)" class="cursor-pointer hover:text-fg" title="移除"><i class="ph ph-x"></i></button>
+          </span>
+        </div>
+
+        <!-- 待发送的文件 -->
+        <div v-if="pendingFiles.length" class="flex flex-wrap gap-1.5 px-3 pt-3">
+          <span v-for="(f, i) in pendingFiles" :key="i" class="chip max-w-full">
+            <i :class="fileIcon(f)" class="text-base"></i><span class="truncate max-w-[160px]">{{ f.name }}</span><span class="text-fg-3">{{ formatSize(f.size) }}</span>
+            <button type="button" @click="removeFile(i)" class="cursor-pointer hover:text-fg" title="移除"><i class="ph ph-x"></i></button>
+          </span>
+        </div>
+
+        <input ref="fileInputRef" type="file" multiple class="hidden" @change="onFilesSelected" />
+
+        <textarea
+          ref="inputRef"
+          v-model="text"
+          @keydown.enter.exact.prevent="showMention && filteredMentionItems.length ? selectMentionItem(filteredMentionItems[mentionIndex]) : send()"
+          @keydown="onMentionKeydown"
+          @input="onInput"
+          @paste="onPaste"
+          @focus="onMainInputFocus"
+          rows="2"
+          class="composer-input"
+          :placeholder="isProcessing ? '输入需求加入队列… @ 页面 / Skill，@@ UI 风格' : '输入需求… @ 页面 / Skill，@@ UI 风格'"
+        ></textarea>
+
+        <!-- @ 引用的候选 -->
+        <div v-if="showMention && filteredMentionItems.length" class="mention-popover">
+          <div v-for="(item, i) in filteredMentionItems" :key="item._type + '-' + (item.id || item.name)"
+            class="mention-item" :class="{ 'is-active': i === mentionIndex }" @mousedown.prevent="selectMentionItem(item)">
+            <i class="text-base shrink-0" :class="[item._type === 'skill' ? 'ph ph-lightning text-warn' : 'ph ph-browser text-accent']"></i>
+            <div class="min-w-0 flex-1">
+              <div class="text-[13px] font-medium truncate">{{ item._type === 'skill' ? item.name : item.title }}</div>
+              <div class="text-xs text-fg-3 truncate">{{ item._type === 'skill' ? item.description : item.route_path }}</div>
+            </div>
+            <span class="chip">{{ item._type === 'skill' ? 'Skill' : '页面' }}</span>
+          </div>
+        </div>
+
+        <!-- @@ UI 风格的候选 -->
+        <div v-if="showStyleDrawer" class="style-popover">
+          <div class="flex items-center justify-between h-10 px-3 border-b border-line">
+            <span class="text-[13px] font-semibold text-fg">UI 风格<span class="ml-2 text-xs font-normal text-fg-3 tabular-nums">{{ filteredStyles.length }}</span></span>
+          </div>
+          <div v-if="!filteredStyles.length" class="empty py-8"><i class="ph ph-palette"></i><p>暂无匹配的 UI 风格</p><p>粘贴截图并输入「保存为风格：名称」来创建</p></div>
+          <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2 p-2 max-h-[320px] overflow-y-auto">
+            <button type="button" v-for="style in filteredStyles" :key="style.folder" class="style-card" :title="style.description || style.name" @click="selectStyle(style)">
+              <div class="style-thumb"><iframe :src="'/api/ui-styles/' + encodeURIComponent(style.folder) + '/preview'" class="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none" sandbox="allow-same-origin" tabindex="-1" loading="lazy"></iframe></div>
+              <div class="px-2 py-1.5 text-left"><div class="text-xs font-medium text-fg truncate">{{ style.name }}</div></div>
             </button>
           </div>
-          <!-- Flow progress -->
-          <div v-if="flowState" class="mb-2 space-y-1">
-            <div class="flex items-center gap-2 text-xs">
-              <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-50 text-violet-600 font-medium border border-violet-100">
-                <i class="ph-duotone ph-flow-arrow text-xs"></i>
-                {{ flowState.phase === 'planning' ? '规划中' : flowState.phase === 'compiling' ? '编译中' : flowState.phase === 'executing' ? '执行中' : '完成' }}
-              </span>
-              <span v-if="flowState.steps.length" class="text-ink-400 font-medium">
-                {{ flowState.steps.filter(s => s.status === 'completed').length }}/{{ flowState.steps.length }}
-              </span>
-            </div>
-            <div v-if="flowState.steps.length" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-              <span v-for="s in flowState.steps" :key="s.id" class="flex items-center gap-1"
-                :class="s.status === 'completed' ? 'text-ink-300' : s.status === 'failed' ? 'text-red-500' : s.status === 'running' ? 'text-ink-600' : 'text-ink-400'">
-                <i :class="s.status === 'completed' ? 'ph-fill ph-check-circle text-brand-400'
-                  : s.status === 'failed' ? 'ph-fill ph-x-circle text-red-400'
-                  : s.status === 'running' ? 'ph ph-circle-notch animate-spin text-violet-500'
-                  : 'ph ph-circle-dashed text-ink-300'" class="text-sm"></i>
-                <span :class="s.status === 'completed' ? 'line-through' : ''">{{ s.description }}</span>
-              </span>
-            </div>
-          </div>
-          <!-- TODO progress -->
-          <div v-else-if="todoItems.length" class="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span class="text-ink-400 font-medium">进度 {{ todoItems.filter(t => t.done).length }}/{{ todoItems.length }}</span>
-            <template v-for="(item, i) in todoItems" :key="i">
-              <span class="flex items-center gap-1" :class="item.done ? 'text-ink-300' : 'text-ink-600'">
-                <i :class="item.done ? 'ph-fill ph-check-circle text-brand-400' : 'ph ph-circle-dashed text-ink-300 animate-pulse'" class="text-sm"></i>
-                <span :class="item.done ? 'line-through' : ''">{{ item.text }}</span>
-              </span>
-            </template>
-          </div>
-          <!-- Streaming content -->
-          <div v-if="streamingOutput" ref="streamingRef"
-            class="text-ink-800 text-[15px] leading-relaxed break-words prose-chat max-h-[400px] overflow-y-auto"
-            v-html="renderMd(streamingOutput)">
-          </div>
-          <div v-else class="flex items-center gap-2 text-ink-400 text-sm">
-            <span class="font-serif italic">{{ processingNote || '正在思考' }}</span>
-            <div class="flex gap-1">
-              <div class="w-1.5 h-1.5 rounded-full bg-brand-300 typing-dot"></div>
-              <div class="w-1.5 h-1.5 rounded-full bg-brand-300 typing-dot"></div>
-              <div class="w-1.5 h-1.5 rounded-full bg-brand-300 typing-dot"></div>
-            </div>
-          </div>
+        </div>
+
+        <div class="composer-bar">
+          <button type="button" @click="fileInputRef?.click()" class="icon-btn icon-btn-sm" title="添加附件（最多 10 个）"><i class="ph ph-paperclip"></i></button>
+          <button type="button" @click="insertToken('@')" class="icon-btn icon-btn-sm" title="引用页面或 Skill（也可以直接输入 @）"><i class="ph ph-at"></i></button>
+          <button type="button" @click="insertToken('@@')" class="icon-btn icon-btn-sm" title="引用 UI 风格（也可以直接输入 @@）"><i class="ph ph-palette"></i></button>
+          <!-- 粘贴文本后点击这里，再点输入框：自动转为文件 -->
+          <button type="button" class="icon-btn icon-btn-sm relative" :class="{ 'icon-btn-active': !!pasteZoneText }"
+            :title="pasteZoneText ? '已粘贴一段文本，点击输入框时会转为附件' : '粘贴为文件：在这里粘贴文本，再点击输入框'" @click="pasteInputRef?.focus()">
+            <i class="ph ph-clipboard-text"></i>
+            <span v-if="pasteZoneText" class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent"></span>
+            <textarea ref="pasteInputRef" v-model="pasteZoneText" @focus="isPasteFocused = true" @blur="isPasteFocused = false" class="paste-area" aria-label="粘贴为文件的文本"></textarea>
+          </button>
+          <span class="v-divider mx-1" style="height: 16px"></span>
+          <button type="button" @click="flowEnabled = !flowEnabled" class="icon-btn icon-btn-sm" :class="{ 'icon-btn-active': flowEnabled }"
+            :title="flowEnabled ? 'Flow 模式：开启（多步流程编排）' : 'Flow 模式：关闭（直接调用）'"><i class="ph ph-flow-arrow"></i></button>
+          <span class="flex-1"></span>
+          <VoiceInput @transcribed="onVoiceTranscribed" />
+          <button type="button" @click="send" :disabled="!text.trim() && !pendingFiles.length" class="btn btn-primary h-8 px-3" data-testid="send-button" title="发送">
+            <i class="ph ph-arrow-up"></i><span>发送</span>
+          </button>
         </div>
       </div>
     </div>
 
-    <!-- Floating Input Area -->
-    <div class="absolute bottom-24 left-0 right-0 px-4 sm:px-10 flex justify-center pointer-events-none">
-      <div v-if="conversationId" class="w-full max-w-3xl flex items-end gap-2">
-
-        <!-- Paste-as-file zone: 输入/粘贴文本，点击输入框时自动转为文件 -->
-        <div
-          class="pointer-events-auto shrink-0 w-11 h-11 rounded-2xl border relative transition-all duration-200 cursor-text"
-          :class="pasteZoneText
-            ? 'bg-brand-50 border-brand-400 text-brand-500 shadow-md'
-            : isPasteFocused
-              ? 'bg-brand-50 border-brand-300 text-brand-500 shadow-md'
-              : 'bg-paper border-stone-200 text-ink-300 hover:text-ink-400 hover:border-stone-300'"
-          title="粘贴文本后点击输入框 → 自动生成文件"
-          @click="pasteInputRef?.focus()"
-        >
-          <i class="ph ph-clipboard-text text-lg absolute inset-0 flex items-center justify-center pointer-events-none"></i>
-          <div v-if="pasteZoneText" class="absolute -top-1 -right-1 w-3.5 h-3.5 bg-brand-500 rounded-full border-2 border-paper pointer-events-none"></div>
-          <textarea
-            ref="pasteInputRef"
-            v-model="pasteZoneText"
-            @focus="isPasteFocused = true"
-            @blur="isPasteFocused = false"
-            class="absolute inset-0 w-full h-full bg-transparent text-transparent caret-transparent cursor-text resize-none rounded-2xl selection:bg-transparent"
-          ></textarea>
-        </div>
-
-        <!-- Input container -->
-        <div
-          class="flex-1 relative bg-paper rounded-3xl border border-stone-200 shadow-float focus-within:border-stone-300 focus-within:shadow-xl transition-all duration-300 pointer-events-auto"
-          @dragenter.prevent="dragCounter++; isDragging = true"
-          @dragover.prevent
-          @dragleave.prevent="dragCounter--; if (dragCounter <= 0) { dragCounter = 0; isDragging = false }"
-          @drop.prevent="onDrop">
-
-          <!-- Drag overlay -->
-          <div v-if="isDragging" class="absolute inset-0 rounded-3xl bg-brand-50/80 border-2 border-dashed border-brand-300 z-10 flex items-center justify-center pointer-events-none">
-            <span class="text-brand-600 text-sm font-medium">释放以添加文件</span>
-          </div>
-
-          <!-- Selected apps, skills & styles tags -->
-          <div v-if="selectedApps.length || selectedSkills.length || selectedStyles.length" class="flex flex-wrap gap-1.5 px-5 pt-3 pb-1">
-            <span v-for="app in selectedApps" :key="app.id"
-              class="inline-flex items-center gap-1 bg-brand-50 text-brand-600 rounded-full px-2.5 py-1 text-xs font-medium border border-brand-100">
-              <i class="ph ph-browser text-xs"></i>
-              {{ app.title }}
-              <button @click="removeApp(app.id)" class="text-brand-400 hover:text-red-500 transition-colors ml-0.5">
-                <i class="ph ph-x text-[10px]"></i>
-              </button>
-            </span>
-            <span v-for="skill in selectedSkills" :key="skill.name"
-              class="inline-flex items-center gap-1 bg-amber-50 text-amber-600 rounded-full px-2.5 py-1 text-xs font-medium border border-amber-100">
-              <i class="ph ph-lightning text-xs"></i>
-              {{ skill.name }}
-              <button @click="removeSkill(skill.name)" class="text-amber-400 hover:text-red-500 transition-colors ml-0.5">
-                <i class="ph ph-x text-[10px]"></i>
-              </button>
-            </span>
-            <span v-for="style in selectedStyles" :key="'style-' + style.name"
-              class="inline-flex items-center gap-1 bg-violet-50 text-violet-600 rounded-full px-2.5 py-1 text-xs font-medium border border-violet-100">
-              <i class="ph ph-paint-brush text-xs"></i>
-              {{ style.name }}
-              <button @click="removeStyle(style.name)" class="text-violet-400 hover:text-red-500 transition-colors ml-0.5">
-                <i class="ph ph-x text-[10px]"></i>
-              </button>
-            </span>
-          </div>
-
-          <!-- Pending files preview -->
-          <div v-if="pendingFiles.length" class="flex flex-wrap gap-2 px-5 pt-3 pb-1">
-            <div v-for="(f, i) in pendingFiles" :key="i"
-              class="flex items-center gap-1.5 bg-stone-100 rounded-xl px-3 py-1.5 text-xs text-ink-700">
-              <i :class="fileIcon(f)" class="text-sm text-ink-400"></i>
-              <span class="max-w-[120px] truncate">{{ f.name }}</span>
-              <span class="text-ink-400">({{ formatSize(f.size) }})</span>
-              <button @click="removeFile(i)" class="text-ink-300 hover:text-red-500 transition-colors ml-0.5">
-                <i class="ph ph-x text-xs"></i>
-              </button>
+    <!-- 附件文件 -->
+    <Teleport to="body">
+      <Transition name="fade">
+        <div v-if="fileDrawerMsgId" class="modal-backdrop" @click="fileDrawerMsgId = null"></div>
+      </Transition>
+      <div v-if="fileDrawerMsgId" class="fixed inset-0 z-[101] flex items-end sm:items-center justify-center p-0 sm:p-4 pointer-events-none">
+        <div class="modal w-full sm:max-w-lg pointer-events-auto animate-fade-in-up rounded-b-none sm:rounded-b-lg">
+          <div class="modal-head">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <i class="ph ph-files text-lg text-accent shrink-0"></i>
+              <h3 class="modal-title">附件文件</h3>
+              <span class="chip tabular-nums">{{ drawerFiles.length }}</span>
+            </div>
+            <div class="flex items-center gap-0.5">
+              <button v-if="drawerFiles.length > 1" type="button" @click="downloadAllFiles" class="btn btn-sm mr-1" title="下载全部"><i class="ph ph-download-simple"></i>全部下载</button>
+              <button type="button" @click="fileDrawerMsgId = null" class="icon-btn icon-btn-sm" title="关闭"><i class="ph ph-x"></i></button>
             </div>
           </div>
-
-          <!-- Hidden file input -->
-          <input ref="fileInputRef" type="file" multiple class="hidden" @change="onFilesSelected" />
-
-          <textarea
-            ref="inputRef"
-            v-model="text"
-            @keydown.enter.exact.prevent="showMention && filteredMentionItems.length ? selectMentionItem(filteredMentionItems[mentionIndex]) : send()"
-            @keydown="onMentionKeydown"
-            @input="onInput"
-            @paste="onPaste"
-            @focus="onMainInputFocus"
-            rows="1"
-            class="w-full bg-transparent border-0 outline-none resize-none py-4 pl-14 pr-14 text-ink-900 placeholder-ink-400 max-h-[160px] leading-relaxed"
-            :placeholder="isProcessing ? '输入需求加入队列... @ 页面/Skill  @@ UI风格' : '输入需求... @ 页面/Skill  @@ UI风格'"
-          ></textarea>
-
-          <!-- @mention dropdown -->
-          <div v-if="showMention && filteredMentionItems.length"
-            class="absolute left-4 right-4 bottom-full mb-2 bg-paper border border-stone-200 rounded-2xl shadow-xl overflow-hidden z-20 max-h-[240px] overflow-y-auto">
-            <div v-for="(item, i) in filteredMentionItems" :key="item._type + '-' + (item.id || item.name)"
-              @mousedown.prevent="selectMentionItem(item)"
-              class="flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors"
-              :class="i === mentionIndex ? 'bg-brand-50 text-brand-700' : 'hover:bg-stone-50 text-ink-700'">
-              <i :class="item._type === 'skill'
-                ? (i === mentionIndex ? 'ph ph-lightning text-base text-amber-500' : 'ph ph-lightning text-base text-ink-400')
-                : (i === mentionIndex ? 'ph ph-browser text-base text-brand-500' : 'ph ph-browser text-base text-ink-400')"></i>
-              <div class="min-w-0 flex-1">
-                <div class="text-sm font-medium truncate">{{ item._type === 'skill' ? item.name : item.title }}</div>
-                <div class="text-xs text-ink-400 truncate">{{ item._type === 'skill' ? item.description : item.route_path }}</div>
+          <div class="overflow-y-auto max-h-[50vh]">
+            <div v-for="(att, i) in drawerFiles" :key="i" class="row-item">
+              <span class="inline-flex items-center justify-center w-9 h-9 rounded-md bg-raised shrink-0"><i :class="attIcon(att)" class="text-lg"></i></span>
+              <div class="flex-1 min-w-0">
+                <div class="text-[13px] text-fg truncate">{{ att.name }}</div>
+                <div class="text-xs text-fg-3 mt-0.5">{{ formatSize(att.size) }}</div>
               </div>
-              <span class="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
-                :class="item._type === 'skill' ? 'bg-amber-50 text-amber-500' : 'bg-blue-50 text-blue-500'">
-                {{ item._type === 'skill' ? 'Skill' : '页面' }}
-              </span>
+              <a :href="downloadUrl(att)" :download="att.name" class="icon-btn icon-btn-sm" title="下载"><i class="ph ph-download-simple"></i></a>
             </div>
           </div>
-
-          <!-- Attach button -->
-          <button @click="fileInputRef?.click()"
-            class="absolute left-2 bottom-2 w-10 h-10 flex items-center justify-center text-ink-400 hover:text-brand-500 rounded-full hover:bg-stone-100 transition-colors">
-            <i class="ph ph-paperclip text-lg"></i>
-          </button>
-
-          <!-- Voice input -->
-          <div class="absolute right-24 bottom-2">
-            <VoiceInput @transcribed="onVoiceTranscribed" />
-          </div>
-
-          <!-- Flow toggle -->
-          <button @click="flowEnabled = !flowEnabled" :title="flowEnabled ? 'Flow 模式：开启（多步流程编排）' : 'Flow 模式：关闭（直接调用）'"
-            class="absolute right-14 bottom-2 w-10 h-10 flex items-center justify-center rounded-full transition-colors"
-            :class="flowEnabled ? 'bg-violet-100 text-violet-600 hover:bg-violet-200' : 'text-ink-300 hover:text-ink-500 hover:bg-stone-100'">
-            <i class="ph-duotone ph-flow-arrow text-lg"></i>
-          </button>
-
-          <!-- Send button -->
-          <button @click="send" :disabled="!text.trim() && !pendingFiles.length"
-            class="absolute right-2 bottom-2 w-10 h-10 flex items-center justify-center bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:bg-stone-100 disabled:text-stone-400 transition-colors">
-            <i class="ph-bold ph-arrow-up text-lg"></i>
-          </button>
-
         </div>
-
       </div>
-    </div>
-    <!-- File Drawer Overlay -->
-    <Teleport to="body">
-      <Transition name="drawer-overlay">
-        <div v-if="fileDrawerMsgId" class="fixed inset-0 bg-black/30 z-50" @click="fileDrawerMsgId = null"></div>
-      </Transition>
-      <Transition name="drawer-panel">
-        <div v-if="fileDrawerMsgId" class="fixed bottom-0 left-0 right-0 z-50 pointer-events-none">
-          <div class="w-full bg-paper rounded-t-2xl shadow-2xl border border-stone-200 border-b-0 pointer-events-auto max-h-[60vh] flex flex-col">
-            <!-- Drawer header -->
-            <div class="flex items-center justify-between px-5 py-4 border-b border-stone-100 shrink-0">
-              <div class="flex items-center gap-2">
-                <i class="ph-duotone ph-files text-lg text-brand-500"></i>
-                <span class="text-sm font-semibold text-ink-800">附件文件</span>
-                <span class="text-xs text-ink-400 bg-stone-100 px-2 py-0.5 rounded-full">{{ drawerFiles.length }}</span>
-              </div>
-              <div class="flex items-center gap-1">
-                <button v-if="drawerFiles.length > 1" @click="downloadAllFiles"
-                  class="h-8 flex items-center gap-1.5 px-3 text-xs font-medium text-ink-500 hover:text-brand-600 hover:bg-brand-50 rounded-full transition-colors"
-                  title="下载全部">
-                  <i class="ph ph-download-simple text-sm"></i>
-                  <span>全部下载</span>
-                </button>
-                <button @click="fileDrawerMsgId = null"
-                  class="w-8 h-8 flex items-center justify-center text-ink-400 hover:text-ink-600 hover:bg-stone-100 rounded-full transition-colors">
-                  <i class="ph ph-x text-base"></i>
-                </button>
-              </div>
-            </div>
-            <!-- Drawer file list -->
-            <div class="flex-1 overflow-y-auto py-2">
-              <div v-for="(att, i) in drawerFiles" :key="i"
-                class="flex items-center gap-3 px-5 py-3 hover:bg-stone-50 transition-colors">
-                <div class="w-10 h-10 rounded-xl bg-stone-100 flex items-center justify-center shrink-0">
-                  <i :class="attIcon(att)" class="text-xl"></i>
-                </div>
-                <div class="flex-1 min-w-0">
-                  <div class="text-sm text-ink-800 truncate">{{ att.name }}</div>
-                  <div class="text-xs text-ink-400 mt-0.5">{{ formatSize(att.size) }}</div>
-                </div>
-                <a :href="downloadUrl(att)" :download="att.name"
-                   class="w-9 h-9 flex items-center justify-center text-ink-400 hover:text-brand-500 hover:bg-brand-50 rounded-xl transition-colors shrink-0"
-                   title="下载">
-                  <i class="ph ph-download-simple text-base"></i>
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
-
-    <!-- UI Style Drawer -->
-    <Teleport to="body">
-      <Transition name="drawer-overlay">
-        <div v-if="showStyleDrawer" class="fixed inset-0 bg-black/30 z-50" @click="showStyleDrawer = false"></div>
-      </Transition>
-      <Transition name="drawer-panel">
-        <div v-if="showStyleDrawer" class="fixed bottom-0 left-0 right-0 z-50 pointer-events-none">
-          <div class="w-full bg-paper rounded-t-2xl shadow-2xl border border-stone-200 border-b-0 pointer-events-auto max-h-[70vh] flex flex-col">
-            <!-- Drawer header -->
-            <div class="flex items-center justify-between px-5 py-4 border-b border-stone-100 shrink-0">
-              <div class="flex items-center gap-2">
-                <i class="ph-duotone ph-paint-brush text-lg text-violet-500"></i>
-                <span class="text-sm font-semibold text-ink-800">UI 风格</span>
-                <span class="text-xs text-ink-400 bg-stone-100 px-2 py-0.5 rounded-full">{{ filteredStyles.length }}</span>
-              </div>
-              <button @click="showStyleDrawer = false"
-                class="w-8 h-8 flex items-center justify-center text-ink-400 hover:text-ink-600 hover:bg-stone-100 rounded-full transition-colors">
-                <i class="ph ph-x text-base"></i>
-              </button>
-            </div>
-            <!-- Styles grid -->
-            <div class="flex-1 overflow-y-auto p-4">
-              <div v-if="!filteredStyles.length" class="text-center py-12 text-ink-400">
-                <i class="ph-duotone ph-paint-brush text-4xl mb-3 block opacity-50"></i>
-                <p class="text-sm">暂无 UI 风格</p>
-                <p class="text-xs mt-1">粘贴截图并输入「保存为风格：名称」来创建</p>
-              </div>
-              <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                <div v-for="style in filteredStyles" :key="style.folder"
-                  @click="selectStyle(style)"
-                  class="cursor-pointer rounded-xl border-2 overflow-hidden transition-all hover:shadow-lg group"
-                  :class="selectedStyles.some(s => s.name === style.name)
-                    ? 'border-violet-400 shadow-md ring-2 ring-violet-200'
-                    : 'border-stone-200 hover:border-violet-300'">
-                  <!-- iframe preview -->
-                  <div class="w-full h-40 overflow-hidden bg-white relative">
-                    <iframe
-                      :src="'/api/ui-styles/' + encodeURIComponent(style.folder) + '/preview'"
-                      class="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none"
-                      sandbox="allow-same-origin"
-                      tabindex="-1"
-                      loading="lazy"
-                    ></iframe>
-                  </div>
-                  <!-- Info -->
-                  <div class="px-3 py-2.5 bg-paper">
-                    <div class="text-sm font-medium text-ink-800 truncate">{{ style.name }}</div>
-                    <div v-if="style.description" class="text-xs text-ink-400 truncate mt-0.5">{{ style.description }}</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Transition>
     </Teleport>
   </section>
 </template>
 
 <script setup>
-import { ref, watch, nextTick, computed } from 'vue'
+import { ref, watch, nextTick, computed, inject } from 'vue'
 import VoiceInput from './VoiceInput.vue'
+import ChatStreamBody from './ChatStreamBody.vue'
+import BrandMark from './brand/BrandMark.vue'
+import { BRAND_ACCENT, LOGO_VIEWBOX, LOGO_PATH } from '../brand/logo'
 import { renderMd } from '../utils/markdown'
+import { clock } from '../utils/datetime'
+
+const AI_AVATAR_LOGO = Math.round(26 * 0.62)     // 与 BrandMark 里的算法相同
 
 // 解析 stream-json 原始输出为结构化执行日志
 function parseRawOutput(raw) {
@@ -628,9 +409,8 @@ const props = defineProps({
   conversationId: String,
   messages: Array,
   isProcessing: Boolean,
-  // 处理中气泡里的提示文字（例如收尾阶段的“正在收尾”）；为空时显示“正在思考”
+  // 处理中显示的提示文字（例如收尾阶段的“正在收尾”）；为空时显示“正在思考”
   processingNote: { type: String, default: '' },
-  streamingOutput: { type: String, default: '' },
   chatTitle: { type: String, default: '选择一个对话' },
   todoContent: { type: String, default: null },
   watchMsgIds: { type: Array, default: () => [] },
@@ -638,13 +418,21 @@ const props = defineProps({
   skills: { type: Array, default: () => [] },
   uiStyles: { type: Array, default: () => [] },
   queuedMessageIds: { type: Array, default: () => [] },
-  flowState: { type: Object, default: null }
+  flowState: { type: Object, default: null },
+  // 布局：会话列表是否已收起、右侧上下文是否展开
+  listCollapsed: { type: Boolean, default: false },
+  contextOpen: { type: Boolean, default: false },
+  // 用户消息旁显示的名字（控制台的登录账号）
+  userLabel: { type: String, default: '我' }
 })
-const emit = defineEmits(['send', 'toggle-sidebar', 'cancel', 'toggle-watch-msg', 'remove-queued'])
+const emit = defineEmits(['send', 'toggle-sidebar', 'toggle-context', 'cancel', 'toggle-watch-msg', 'remove-queued'])
 
 const text = ref('')
 const msgsRef = ref(null)
-const streamingRef = ref(null)
+const streamingRef = ref(null)      // 实时输出组件（ChatStreamBody）
+// 实时输出由对话页直接“提供”给 ChatStreamBody，不经过这里的属性（属性一变，这个组件连同历史消息列表都要重新渲染）。
+// 这里注入的是同一个引用，只用来监听“要不要跟到最底部”，不在渲染里读取它的值
+const streamingOutput = inject('chat-stream-output', ref(''))
 const inputRef = ref(null)
 const fileInputRef = ref(null)
 const pendingFiles = ref([])
@@ -662,8 +450,17 @@ const pasteZoneText = ref('')
 const fileDrawerMsgId = ref(null)
 const expandedRawOutputs = ref(new Set())
 
-// 历史消息的渲染结果缓存。流式输出期间整个组件会反复执行渲染函数，
-// 不缓存的话每来一个分片，所有历史消息都要重新解析一遍 Markdown 和原始输出（F7）
+const userInitial = computed(() => (props.userLabel ? props.userLabel.trim().charAt(0).toUpperCase() : '我'))
+
+function fmtTime(s) {
+  if (!s) return ''
+  const d = new Date(s)
+  if (isNaN(d.getTime())) return ''
+  return clock(d)
+}
+
+// 历史消息的渲染结果缓存。这个组件因为别的状态变化重新渲染时（任务开始、结束，来了一条新消息），
+// 不缓存的话所有历史消息都要重新解析一遍 Markdown 和原始输出（F7）
 const renderedCache = new Map()        // 消息 ID -> { content, html }
 const parsedRawCache = new Map()       // 消息 ID -> { raw, entries }
 const fullRawOutputs = ref(new Map())  // 消息 ID -> 按需加载的完整原始输出（列表接口只带了开头部分）
@@ -758,10 +555,19 @@ const filteredMentionItems = computed(() => {
 })
 
 const canvasTypes = ['canvas_app', 'canvas_image', 'canvas_file', 'canvas_text', 'canvas_request']
+const createdTypes = ['page_created', 'skill_created', 'auth_created']
 const specialTypes = ['page_created', 'skill_created', 'auth_created', 'mention_app', 'mention_skill', 'mention_style', ...canvasTypes]
 
-function copyToClipboard(text) {
-  navigator.clipboard.writeText(text).catch(() => {})
+// 复制到剪贴板；msgId 不为空时在这条回复的按钮上显示"已复制"
+const copiedId = ref('')
+let copiedTimer = null
+function copyText(value, notice, msgId) {
+  navigator.clipboard.writeText(value || '').then(() => {
+    if (!msgId) return
+    copiedId.value = msgId
+    clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => { copiedId.value = '' }, 2000)
+  }).catch(() => {})
 }
 
 function getFileAttachments(attachments) {
@@ -777,6 +583,11 @@ function getMentions(attachments) {
 function getCanvasContext(attachments) {
   if (!attachments) return []
   return attachments.filter(a => canvasTypes.includes(a.type))
+}
+
+function createdAttachments(attachments) {
+  if (!attachments) return []
+  return attachments.filter(a => createdTypes.includes(a.type))
 }
 
 function openFileDrawer(msgId) {
@@ -812,6 +623,23 @@ function onVoiceTranscribed(transcribedText) {
   })
 }
 
+// 工具栏上的 @ / @@ 按钮：在光标处插入标记并打开候选（与直接输入相同）
+function insertToken(token) {
+  const el = inputRef.value
+  if (!el) return
+  const start = el.selectionStart ?? text.value.length
+  const end = el.selectionEnd ?? start
+  const before = text.value.slice(0, start)
+  const prefix = before && !/\s$/.test(before) ? ' ' : ''
+  text.value = before + prefix + token + text.value.slice(end)
+  nextTick(() => {
+    el.focus()
+    const pos = start + prefix.length + token.length
+    el.setSelectionRange(pos, pos)
+    onInput()
+  })
+}
+
 function send() {
   if (!text.value.trim() && !pendingFiles.value.length) return
   emit('send', {
@@ -832,7 +660,7 @@ function send() {
   if (inputRef.value) inputRef.value.style.height = 'auto'
 }
 
-function onInput(e) {
+function onInput() {
   const val = text.value
   const pos = inputRef.value?.selectionStart || 0
   const before = val.slice(0, pos)
@@ -933,7 +761,7 @@ function onFilesSelected(e) {
 
 function onDrop(e) {
   isDragging.value = false
-  dragCounter = 0
+  dragCounter.value = 0
   const files = Array.from(e.dataTransfer?.files || [])
   const remaining = 10 - pendingFiles.value.length
   pendingFiles.value.push(...files.slice(0, remaining))
@@ -966,7 +794,7 @@ function onPaste(e) {
   }
 }
 
-// 点击主输入框时，如果粘贴区有内容，自动转为文件
+// 点击主输入框时，如果"粘贴为文件"里有内容，自动转为文件
 function onMainInputFocus() {
   if (!pasteZoneText.value) return
   const remaining = 10 - pendingFiles.value.length
@@ -989,13 +817,13 @@ function fileIcon(file) {
 }
 
 function attIcon(att) {
-  if (att.type?.startsWith('image/')) return 'ph-duotone ph-image text-blue-500'
-  if (att.type?.startsWith('video/')) return 'ph-duotone ph-video-camera text-purple-500'
-  if (att.type?.startsWith('audio/')) return 'ph-duotone ph-music-note text-green-500'
-  if (att.type?.includes('pdf')) return 'ph-duotone ph-file-pdf text-red-500'
-  if (att.type?.includes('zip') || att.type?.includes('rar') || att.type?.includes('tar')) return 'ph-duotone ph-file-zip text-yellow-600'
-  if (att.type?.includes('text') || att.type?.includes('json') || att.type?.includes('javascript')) return 'ph-duotone ph-file-text text-ink-500'
-  return 'ph-duotone ph-file text-ink-400'
+  if (att.type?.startsWith('image/')) return 'ph ph-image text-info'
+  if (att.type?.startsWith('video/')) return 'ph ph-video-camera text-violet-400'
+  if (att.type?.startsWith('audio/')) return 'ph ph-music-notes text-ok'
+  if (att.type?.includes('pdf')) return 'ph ph-file-pdf text-err'
+  if (att.type?.includes('zip') || att.type?.includes('rar') || att.type?.includes('tar')) return 'ph ph-file-zip text-warn'
+  if (att.type?.includes('text') || att.type?.includes('json') || att.type?.includes('javascript')) return 'ph ph-file-text text-fg-2'
+  return 'ph ph-file text-fg-3'
 }
 
 function downloadUrl(att) {
@@ -1038,7 +866,7 @@ function isNearBottom() {
 
 function scrollToBottom() {
   if (msgsRef.value) msgsRef.value.scrollTop = msgsRef.value.scrollHeight
-  if (streamingRef.value) streamingRef.value.scrollTop = streamingRef.value.scrollHeight
+  if (streamingRef.value) streamingRef.value.scrollToBottom()
 }
 
 // 消息列表有了新消息：自己发出的消息跟到底部；其他情况只在用户本来就停在底部附近时才跟随
@@ -1048,8 +876,9 @@ watch(() => props.messages?.length, () => {
   if (follow) nextTick(scrollToBottom)
 })
 
-// 流式输出：只在用户停在底部附近时自动跟随，回看历史时不把视图拽回底部（F7）
-watch(() => props.streamingOutput, () => {
+// 流式输出：只在用户停在底部附近时自动跟随，回看历史时不把视图拽回底部（F7）。
+// 这里只是监听（不在渲染里读取 streamingOutput），输出每来一片重新渲染的只有 ChatStreamBody
+watch(streamingOutput, () => {
   if (!isNearBottom()) return
   nextTick(scrollToBottom)
 })
@@ -1058,40 +887,351 @@ watch(text, () => {
   nextTick(() => {
     if (inputRef.value) {
       inputRef.value.style.height = 'auto'
-      inputRef.value.style.height = Math.min(inputRef.value.scrollHeight, 160) + 'px'
+      inputRef.value.style.height = Math.min(inputRef.value.scrollHeight, 200) + 'px'
     }
   })
 })
 </script>
 
 <style scoped>
-.prose-chat :deep(p) { margin: 0.4em 0; }
+/* ---- 头部 ---- */
+.chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 52px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.chat-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ---- 消息区：内容居中，最大宽度 812 ---- */
+.thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.thread-inner {
+  max-width: 812px;
+  margin: 0 auto;
+  padding: 24px 20px 28px;
+}
+.thread-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14vh 16px 0;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+.thread-empty .empty-title { color: var(--text-primary); font-size: 16px; }
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+.who-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.who-time { font-family: var(--font-code); font-size: 12px; color: var(--text-muted); }
+.msg-body {
+  font-size: 14px;
+  line-height: 23px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.prose-chat { white-space: normal; }
+
+/* 用户消息：略高于背景的矩形区域 */
+.msg-user {
+  margin-bottom: 24px;
+  padding: 12px 20px 14px;
+  background: var(--surface);
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0 6px 6px 0;
+}
+.msg-user.is-queued { border-left-color: var(--warning); }
+.avatar-user {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+/* AI 回复：自然文档排版 */
+.msg-ai {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+/* 头像块：与 BrandMark（size=26）的外观一致 */
+.ai-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+  margin-left: -6px;
+}
+
+.sys-note {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 92%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+}
+.sys-note > i { flex: none; margin-top: 1px; color: var(--text-muted); }
+.sys-note.is-error { border-color: rgba(240, 113, 106, 0.35); background: rgba(240, 113, 106, 0.08); color: #F7968F; }
+.sys-note.is-error > i { color: #F0716A; }
+
+/* 执行日志 */
+.log-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.log-toggle:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.log-toggle > i:first-child { width: 10px; font-size: 10px; }
+.log-panel {
+  margin-top: 6px;
+  padding: 10px 14px;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  font-family: var(--font-code);
+}
+.log-tool { padding: 6px 0; border-bottom: 1px solid var(--border-subtle); }
+.log-tool:last-child { border-bottom: 0; }
+
+/* 回复产生的页面、Skill、凭据、附件 */
+.result-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 30px;
+  margin-top: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.12s, background-color 0.12s;
+}
+a.result-item:hover, button.result-item:hover { border-color: var(--border-strong); background: var(--surface-raised); }
+/* 窄屏：一行放不下时整项换到下一行，不把“已创建页面”、名称这些挤成两三行 */
+@media (max-width: 639px) {
+  .result-item { flex-wrap: wrap; row-gap: 2px; }
+  .result-item code { min-width: 0; overflow-wrap: anywhere; }
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.file-chip:hover { color: var(--text-primary); border-color: var(--border-strong); }
+
+.streaming-body {
+  max-height: 400px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+/* ---- 输入区 ---- */
+.composer-wrap {
+  flex: none;
+  padding: 8px 20px 18px;
+}
+.composer {
+  position: relative;
+  max-width: 812px;
+  margin: 0 auto;
+  transition: border-color 0.15s;
+}
+.composer:focus-within { border-color: var(--border-strong); }
+.drag-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px dashed var(--accent);
+  border-radius: 6px;
+  background: rgba(254, 173, 89, 0.08);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.composer-input {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  padding: 14px 16px 4px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 22px;
+}
+.composer-input::placeholder { color: var(--text-muted); }
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 8px 8px 10px;
+}
+.paste-area {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  cursor: pointer;
+}
+
+.mention-popover,
+.style-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+}
+.style-popover { max-height: none; overflow: hidden; }
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.mention-item.is-active { background: var(--accent-tint); color: var(--text-primary); }
+.style-card {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-sunken);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s;
+}
+.style-card:hover { border-color: var(--accent); }
+.style-thumb { height: 84px; overflow: hidden; background: #fff; }
+
+.fade-enter-active, .fade-leave-active { transition: opacity 0.16s ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+
+/* ---- Markdown ---- */
+.prose-chat :deep(p) { margin: 0.45em 0; }
 .prose-chat :deep(p:first-child) { margin-top: 0; }
 .prose-chat :deep(p:last-child) { margin-bottom: 0; }
 .prose-chat :deep(h1),
 .prose-chat :deep(h2),
 .prose-chat :deep(h3),
-.prose-chat :deep(h4) { font-weight: 600; margin: 0.8em 0 0.3em; line-height: 1.3; }
-.prose-chat :deep(h1) { font-size: 1.25em; }
-.prose-chat :deep(h2) { font-size: 1.15em; }
-.prose-chat :deep(h3) { font-size: 1.05em; }
+.prose-chat :deep(h4) { font-weight: 600; margin: 0.9em 0 0.35em; line-height: 1.35; color: var(--text-primary); }
+.prose-chat :deep(h1) { font-size: 1.3em; }
+.prose-chat :deep(h2) { font-size: 1.18em; }
+.prose-chat :deep(h3) { font-size: 1.07em; }
+.prose-chat :deep(h4) { font-size: 1em; }
 .prose-chat :deep(ul),
-.prose-chat :deep(ol) { padding-left: 1.4em; margin: 0.4em 0; }
-.prose-chat :deep(li) { margin: 0.15em 0; }
-.prose-chat :deep(code) { font-family: ui-monospace, monospace; font-size: 0.88em; background: var(--color-stone-100, #f5f5f4); padding: 0.15em 0.35em; border-radius: 0.3em; }
-.prose-chat :deep(pre) { background: var(--color-stone-100, #f5f5f4); border-radius: 0.6em; padding: 0.8em 1em; overflow-x: auto; margin: 0.5em 0; }
-.prose-chat :deep(pre code) { background: none; padding: 0; font-size: 0.85em; }
-.prose-chat :deep(blockquote) { border-left: 3px solid var(--color-stone-300, #d6d3d1); padding-left: 0.8em; margin: 0.5em 0; color: var(--color-ink-500, #78716c); }
-.prose-chat :deep(a) { color: var(--color-brand-500, #6366f1); text-decoration: underline; }
-.prose-chat :deep(hr) { border: none; border-top: 1px solid var(--color-stone-200, #e7e5e4); margin: 0.8em 0; }
-/* Drawer transitions */
-.drawer-overlay-enter-active, .drawer-overlay-leave-active { transition: opacity 0.25s ease; }
-.drawer-overlay-enter-from, .drawer-overlay-leave-to { opacity: 0; }
-.drawer-panel-enter-active { transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
-.drawer-panel-leave-active { transition: transform 0.2s ease-in; }
-.drawer-panel-enter-from, .drawer-panel-leave-to { transform: translateY(100%); }
-.prose-chat :deep(table) { border-collapse: collapse; margin: 0.5em 0; font-size: 0.9em; width: 100%; }
+.prose-chat :deep(ol) { padding-left: 1.5em; margin: 0.4em 0; }
+.prose-chat :deep(li) { margin: 0.2em 0; }
+.prose-chat :deep(li)::marker { color: var(--text-muted); }
+.prose-chat :deep(strong) { font-weight: 600; color: var(--text-primary); }
+.prose-chat :deep(code) { font-family: var(--font-code); font-size: 0.88em; background: var(--surface-raised); color: var(--text-primary); padding: 0.12em 0.38em; border-radius: 4px; }
+.prose-chat :deep(pre) { background: var(--surface-sunken); border: 1px solid var(--border); border-radius: 6px; padding: 0.8em 1em; overflow-x: auto; margin: 0.55em 0; }
+.prose-chat :deep(pre code) { background: none; border: 0; padding: 0; font-size: 0.86em; line-height: 1.6; }
+.prose-chat :deep(blockquote) { border-left: 2px solid var(--border-strong); padding-left: 0.9em; margin: 0.55em 0; color: var(--text-secondary); }
+.prose-chat :deep(a) { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.prose-chat :deep(a:hover) { color: var(--accent-hover); }
+.prose-chat :deep(hr) { border: none; border-top: 1px solid var(--border); margin: 0.9em 0; }
+.prose-chat :deep(table) { border-collapse: collapse; margin: 0.55em 0; font-size: 0.9em; width: 100%; display: block; max-width: 100%; overflow-x: auto; }
 .prose-chat :deep(th),
-.prose-chat :deep(td) { border: 1px solid var(--color-stone-200, #e7e5e4); padding: 0.35em 0.6em; text-align: left; }
-.prose-chat :deep(th) { background: var(--color-stone-50, #fafaf9); font-weight: 600; }
+.prose-chat :deep(td) { border: 1px solid var(--border); padding: 0.4em 0.7em; text-align: left; }
+.prose-chat :deep(th) { background: var(--surface-raised); font-weight: 600; color: var(--text-primary); }
+.prose-chat :deep(img) { max-width: 100%; border-radius: 4px; }
 </style>

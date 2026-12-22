@@ -4,7 +4,7 @@
     :style="positionStyle"
   >
     <div
-      class="pointer-events-auto w-80 bg-white rounded-xl shadow-xl border border-stone-200 overflow-hidden"
+      class="pointer-events-auto w-80 bg-paper rounded-xl shadow-xl border border-stone-200 overflow-hidden"
       @mousedown.stop
     >
       <!-- Attachment previews -->
@@ -56,7 +56,7 @@
           v-model="prompt"
           placeholder="描述你的需求..."
           rows="2"
-          class="w-full px-2.5 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-brand-400 resize-none bg-white transition-colors"
+          class="w-full px-2.5 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-brand-400 resize-none bg-paper transition-colors"
           @keydown.ctrl.enter="submit"
           @keydown.meta.enter="submit"
           @keydown.escape="$emit('close')"
@@ -67,7 +67,7 @@
           <button
             @click="submit"
             :disabled="!prompt.trim() || loading"
-            class="px-3 py-1.5 text-xs text-white bg-brand-500 hover:bg-brand-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center gap-1"
+            class="px-3 py-1.5 text-xs text-accent-fg bg-brand-500 hover:bg-brand-600 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center gap-1"
           >
             <i v-if="loading" class="ph ph-circle-notch animate-spin"></i>
             <i v-else class="ph ph-paper-plane-right"></i>

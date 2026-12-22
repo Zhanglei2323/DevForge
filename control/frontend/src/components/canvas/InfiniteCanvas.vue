@@ -58,14 +58,14 @@
     <div v-if="selectedIds.size > 0" class="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-2 z-20" @mousedown.stop>
       <button
         @click="$emit('request-ai')"
-        class="px-4 py-2 bg-brand-500 text-white rounded-full shadow-lg hover:bg-brand-600 flex items-center gap-2 text-sm font-medium transition-colors"
+        class="px-4 py-2 bg-brand-500 text-accent-fg rounded-md shadow-lg hover:bg-brand-600 flex items-center gap-2 text-sm font-medium transition-colors"
       >
         <i class="ph ph-lightning"></i>
         提交需求
       </button>
       <button
         @click="deleteSelected"
-        class="px-3 py-2 bg-red-500 text-white rounded-full shadow-lg hover:bg-red-600 flex items-center gap-2 text-sm transition-colors"
+        class="px-3 py-2 bg-red-500 text-accent-fg rounded-md shadow-lg hover:bg-red-600 flex items-center gap-2 text-sm transition-colors"
       >
         <i class="ph ph-trash"></i>
       </button>
@@ -227,7 +227,7 @@ const gridStyle = computed(() => {
   const ox = props.offset.x % size
   const oy = props.offset.y % size
   return {
-    backgroundImage: 'radial-gradient(circle, #d4d4d8 1px, transparent 1px)',
+    backgroundImage: 'radial-gradient(circle, #3A3E45 1px, transparent 1px)',
     backgroundSize: `${size}px ${size}px`,
     backgroundPosition: `${ox}px ${oy}px`
   }

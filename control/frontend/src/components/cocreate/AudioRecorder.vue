@@ -4,7 +4,7 @@
     <div v-if="state === 'idle'" class="flex items-center gap-2">
       <button
         @click="startRecording"
-        class="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-600 text-white rounded-xl hover:bg-brand-700 transition-colors text-sm font-medium"
+        class="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-brand-600 text-accent-fg rounded-xl hover:bg-brand-700 transition-colors text-sm font-medium"
       >
         <i class="ph ph-microphone text-lg"></i>
         开始录音
@@ -19,8 +19,8 @@
       </svg>
       <div class="flex-1 min-w-0">
         <span class="text-xs text-ink-500">加载模型... {{ loadProgressText }}</span>
-        <div class="w-full h-1 bg-stone-200 rounded-full overflow-hidden mt-1">
-          <div class="h-full bg-brand-500 rounded-full transition-all duration-300" :style="{ width: loadProgress + '%' }"></div>
+        <div class="w-full h-1 bg-stone-200 rounded-md overflow-hidden mt-1">
+          <div class="h-full bg-brand-500 rounded-md transition-all duration-300" :style="{ width: loadProgress + '%' }"></div>
         </div>
       </div>
       <button @click="cancelLoading" class="text-ink-300 hover:text-red-500 shrink-0">
@@ -38,9 +38,9 @@
             <span class="text-ink-300">/</span>
             <span class="text-ink-400 font-mono tabular-nums">{{ intervalDisplay }}</span>
           </div>
-          <div class="w-full h-1 bg-stone-200 rounded-full overflow-hidden mt-1">
+          <div class="w-full h-1 bg-stone-200 rounded-md overflow-hidden mt-1">
             <div
-              class="h-full bg-red-400 rounded-full transition-all duration-1000"
+              class="h-full bg-red-400 rounded-md transition-all duration-1000"
               :style="{ width: timerProgress + '%' }"
             ></div>
           </div>
@@ -58,7 +58,7 @@
           @click="stopRecording"
           class="flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition-colors"
         >
-          <i class="ph-bold ph-stop text-xs"></i>
+          <i class="ph ph-stop text-xs"></i>
           停止
         </button>
       </div>

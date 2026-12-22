@@ -1,86 +1,84 @@
 <template>
-  <!-- idle: mic button -->
+  <!-- 待机：麦克风按钮（右键选择识别模型） -->
   <button
     v-if="state === 'idle'"
     ref="micBtnRef"
+    type="button"
     @click="startRecording"
     @contextmenu.prevent="openModelMenu"
-    class="w-10 h-10 flex items-center justify-center text-ink-400 hover:text-brand-500 rounded-full hover:bg-stone-100 transition-colors relative"
-    title="语音输入 (右键选择模型)"
+    class="icon-btn icon-btn-sm"
+    title="语音输入（右键选择识别模型）"
+    data-testid="voice-input"
   >
-    <i class="ph ph-microphone text-lg"></i>
+    <i class="ph ph-microphone"></i>
 
-    <!-- Model selector dropdown -->
+    <!-- 模型选择 -->
     <Teleport to="body">
-      <div v-if="showModelMenu" class="fixed inset-0 z-50" @click="showModelMenu = false">
+      <div v-if="showModelMenu" class="fixed inset-0 z-[130]" @click="showModelMenu = false">
         <div
-          class="absolute bg-paper border border-stone-200 rounded-2xl shadow-xl py-2 w-56 z-50"
+          class="menu py-1 w-56"
           :style="menuStyle"
           @click.stop
         >
-          <div class="px-3 py-1.5 text-xs text-ink-400 font-medium">Whisper 模型</div>
+          <div class="menu-label !pt-1.5">Whisper 模型</div>
           <button
+            type="button"
             v-for="m in models" :key="m.id"
             @click="selectModel(m.id)"
-            class="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-stone-50 transition-colors"
-            :class="m.id === selectedModel ? 'text-brand-600' : 'text-ink-700'"
+            class="menu-item justify-between"
+            :class="m.id === selectedModel ? 'is-selected' : ''"
           >
-            <i :class="m.id === selectedModel ? 'ph-fill ph-circle text-brand-500' : 'ph ph-circle text-ink-300'" class="text-xs"></i>
-            <span class="flex-1 text-left">{{ m.label }}</span>
-            <span class="text-xs text-ink-400">{{ m.size }}</span>
+            <span class="inline-flex items-center gap-2.5 min-w-0">
+              <i :class="m.id === selectedModel ? 'ph ph-check-circle text-accent' : 'ph ph-circle text-fg-3'"></i>
+              <span class="truncate">{{ m.label }}</span>
+            </span>
+            <span class="text-[11px] text-fg-3">{{ m.size }}</span>
           </button>
         </div>
       </div>
     </Teleport>
   </button>
 
-  <!-- loading model -->
-  <div v-else-if="state === 'loading'" class="flex items-center gap-2 px-3 py-1.5 bg-stone-50 rounded-2xl text-xs text-ink-500">
-    <svg class="animate-spin w-4 h-4 text-brand-500" viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-20"></circle>
-      <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
-    </svg>
-    <div class="flex flex-col gap-0.5 min-w-0">
-      <span class="truncate">加载模型中... {{ loadProgressText }}</span>
-      <div class="w-24 h-1 bg-stone-200 rounded-full overflow-hidden">
-        <div class="h-full bg-brand-500 rounded-full transition-all duration-300" :style="{ width: loadProgress + '%' }"></div>
-      </div>
+  <!-- 正在加载识别模型 -->
+  <div v-else-if="state === 'loading'" class="voice-state" title="第一次使用要先把语音识别模型下载到浏览器里">
+    <i class="ph ph-circle-notch animate-spin text-accent shrink-0"></i>
+    <span class="truncate">加载模型 {{ loadProgressText }}</span>
+    <div class="voice-progress shrink-0">
+      <div class="voice-progress-bar" :style="{ width: loadProgress + '%' }"></div>
     </div>
-    <button @click="cancelLoading" class="text-ink-300 hover:text-red-500 transition-colors ml-1 shrink-0">
-      <i class="ph ph-x text-sm"></i>
+    <button type="button" @click="cancelLoading" class="icon-btn icon-btn-sm -mr-1" title="取消">
+      <i class="ph ph-x"></i>
     </button>
   </div>
 
-  <!-- recording -->
-  <div v-else-if="state === 'recording'" class="flex items-center gap-2 px-3 py-1.5 bg-red-50 rounded-2xl">
-    <canvas ref="waveformCanvas" width="120" height="28" class="rounded"></canvas>
-    <span class="text-xs text-red-500 font-mono tabular-nums w-8">{{ recordingTime }}</span>
-    <button @click="stopRecording" class="w-7 h-7 flex items-center justify-center bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors" title="停止录音">
-      <i class="ph-bold ph-stop text-xs"></i>
+  <!-- 录音中 -->
+  <div v-else-if="state === 'recording'" class="voice-state is-recording" data-testid="voice-recording">
+    <canvas ref="waveformCanvas" width="120" height="28" class="voice-wave"></canvas>
+    <span class="mono tabular-nums text-err w-9 text-center">{{ recordingTime }}</span>
+    <button type="button" @click="stopRecording" class="voice-stop" title="停止录音并识别">
+      <i class="ph ph-stop"></i>
     </button>
-    <button @click="cancelRecording" class="text-ink-300 hover:text-red-500 transition-colors" title="取消">
-      <i class="ph ph-x text-sm"></i>
+    <button type="button" @click="cancelRecording" class="icon-btn icon-btn-sm -mr-1" title="取消">
+      <i class="ph ph-x"></i>
     </button>
   </div>
 
-  <!-- transcribing -->
-  <div v-else-if="state === 'transcribing'" class="flex items-center gap-2 px-3 py-1.5 bg-brand-50 rounded-2xl text-xs text-brand-600">
-    <svg class="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" class="opacity-20"></circle>
-      <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" stroke-width="3" stroke-linecap="round"></path>
-    </svg>
+  <!-- 识别中 -->
+  <div v-else-if="state === 'transcribing'" class="voice-state is-accent" title="正在把录音转成文字">
+    <i class="ph ph-circle-notch animate-spin"></i>
     <span>识别中...</span>
   </div>
 
-  <!-- error -->
+  <!-- 出错：点一下回到待机 -->
   <button
     v-else-if="state === 'error'"
+    type="button"
     @click="state = 'idle'"
-    class="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 rounded-2xl text-xs text-red-500 hover:bg-red-100 transition-colors"
+    class="voice-state is-error"
     :title="errorMsg"
   >
-    <i class="ph ph-warning text-sm"></i>
-    <span class="max-w-[100px] truncate">{{ errorMsg }}</span>
+    <i class="ph ph-warning"></i>
+    <span class="max-w-[140px] truncate">{{ errorMsg }}</span>
   </button>
 </template>
 
@@ -235,7 +233,7 @@ function drawWaveform() {
     const x = i * (barWidth + 1)
     const y = (canvas.height - barHeight) / 2
 
-    ctx.fillStyle = '#ef4444'
+    ctx.fillStyle = '#F0716A'
     ctx.beginPath()
     ctx.roundRect(x, y, barWidth, barHeight, 1)
     ctx.fill()
@@ -327,3 +325,41 @@ onBeforeUnmount(() => {
   if (worker) { worker.terminate(); worker = null }
 })
 </script>
+
+<style scoped>
+/* 录音、加载、识别这几种状态占着麦克风按钮的位置，高度和输入框工具栏的按钮一致 */
+.voice-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.voice-progress { width: 56px; height: 3px; border-radius: 2px; background: var(--border-strong); overflow: hidden; }
+.voice-progress-bar { height: 100%; background: var(--accent); transition: width 0.3s; }
+.voice-wave { width: 60px; height: 14px; }
+.voice-state.is-recording { border-color: rgba(240, 113, 106, 0.45); background: rgba(240, 113, 106, 0.08); }
+.voice-state.is-accent { color: var(--accent); border-color: var(--accent-soft); background: var(--accent-tint); }
+.voice-state.is-error { color: var(--danger); border-color: rgba(240, 113, 106, 0.45); cursor: pointer; }
+.voice-state.is-error:hover { background: rgba(240, 113, 106, 0.12); }
+.voice-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #191611;
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+.voice-stop > i { font-size: 12px; }
+.voice-stop:hover { background: #F7928C; }
+</style>

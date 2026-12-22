@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-full h-full bg-white rounded-lg shadow-sm border border-stone-200 overflow-hidden"
+    class="w-full h-full bg-paper rounded-lg shadow-sm border border-stone-200 overflow-hidden"
     @dblclick="startEdit"
   >
     <textarea

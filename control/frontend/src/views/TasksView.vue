@@ -1,94 +1,87 @@
 <template>
-  <div class="task-view absolute inset-0 w-full h-full overflow-y-auto pb-32">
-    <div class="max-w-5xl mx-auto px-6 pt-5 sm:pt-12 pb-8">
+  <div class="task-view page overflow-y-auto">
+    <div class="w-full max-w-[1160px] mx-auto page-x pb-10">
       <!-- 标题 -->
-      <div class="flex items-start justify-between gap-4">
-        <div>
-          <h1 class="text-3xl font-serif font-semibold tracking-tight text-ink-900">任务中心</h1>
-          <p class="text-ink-500 mt-2 font-medium">对话与画板里的全部任务，状态来自真实的执行事件。</p>
+      <div class="page-head !px-0">
+        <div class="min-w-0">
+          <h1 class="text-h1">任务中心</h1>
+          <p class="page-sub">对话与画板里的全部任务，状态来自真实的执行事件。</p>
         </div>
-        <button type="button" @click="fetchTasks()" :disabled="loading" title="刷新"
-          class="w-9 h-9 shrink-0 flex items-center justify-center bg-paper border border-stone-200 text-ink-500 hover:text-ink-900 rounded-full shadow-subtle transition-colors disabled:opacity-50">
+        <button type="button" @click="fetchTasks()" :disabled="loading" title="刷新" class="icon-btn" data-testid="tasks-refresh">
           <i class="ph ph-arrows-clockwise" :class="{ 'animate-spin': loading }"></i>
         </button>
       </div>
 
       <!-- 筛选：状态 + 项目 -->
-      <div class="mt-6 space-y-3">
-        <div class="flex flex-wrap gap-1.5">
-          <button v-for="s in STATUS_TABS" :key="s.value" type="button" @click="statusFilter = s.value" :data-status="s.value"
-            class="px-3 py-1.5 rounded-full text-xs font-medium border transition-colors"
-            :class="statusFilter === s.value ? 'bg-brand-50 text-brand-700 border-brand-100' : 'bg-paper text-ink-500 border-stone-200 hover:text-ink-900'">
-            {{ s.label }}
-          </button>
+      <div class="mt-5">
+        <div class="tabs flex-nowrap overflow-x-auto">
+          <button v-for="s in STATUS_TABS" :key="s.value" type="button" class="tab" :class="{ 'tab-active': statusFilter === s.value }"
+            :data-status="s.value" @click="statusFilter = s.value">{{ s.label }}</button>
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <select v-model="projectId" class="px-3 py-1.5 text-xs bg-paper border border-stone-200 rounded-full outline-none focus:border-brand-300 transition-colors max-w-full">
+        <div class="flex flex-wrap items-center gap-3 mt-3">
+          <select v-model="projectId" class="select input h-8 text-xs !w-auto min-w-[9rem]" title="按项目筛选">
             <option value="">全部项目</option>
             <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
           </select>
-          <span v-if="summary" class="text-xs text-ink-400">{{ summary }}</span>
+          <span class="text-xs text-fg-3">{{ summary }}</span>
         </div>
       </div>
 
       <!-- 提示 -->
-      <div v-if="notice" class="mt-4 p-3 rounded-xl text-xs font-medium flex items-start justify-between gap-3"
-        :class="noticeError ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-surface text-ink-700 border border-stone-200'">
-        <span>{{ notice }}</span>
-        <button type="button" @click="notice = ''; noticeKind = ''; noticeError = false" title="关闭提示"
-          class="shrink-0 w-5 h-5 flex items-center justify-center rounded-full hover:bg-stone-100 transition-colors">
-          <i class="ph ph-x text-xs"></i>
+      <div v-if="notice" class="mt-4 notice" :class="noticeError ? 'notice-err' : 'notice-neutral'" data-testid="tasks-notice">
+        <i :class="noticeError ? 'ph ph-warning-circle' : 'ph ph-info'"></i>
+        <span class="flex-1 min-w-0">{{ notice }}</span>
+        <button type="button" @click="notice = ''; noticeKind = ''; noticeError = false" title="关闭提示" class="icon-btn icon-btn-sm -my-0.5 -mr-1">
+          <i class="ph ph-x"></i>
         </button>
       </div>
 
-      <!-- 任务列表 -->
-      <div v-if="tasks.length" class="mt-4 space-y-2">
-        <div v-for="t in tasks" :key="t.id" class="task-card p-4 bg-paper rounded-2xl border shadow-subtle"
-          :class="isActive(t) ? 'border-stone-200' : 'border-stone-100'" :data-task-id="t.id" :data-status="t.status">
+      <!-- 任务列表：一个面板，任务之间用细分隔线 -->
+      <div v-if="tasks.length" class="panel mt-4 overflow-hidden" data-testid="task-list">
+        <div v-for="t in tasks" :key="t.id" class="task-card px-4 py-3.5 border-b border-line-0 last:border-b-0 transition-colors duration-100"
+          :class="isActive(t) ? 'bg-accent-tint/40' : 'hover:bg-stone-50'" :data-task-id="t.id" :data-status="t.status">
           <div class="flex items-start gap-3">
-            <span class="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" :class="[statusOf(t).dot, isActive(t) ? 'animate-pulse' : '']"></span>
+            <span class="dot mt-[7px] shrink-0" :class="[statusOf(t).dot, isActive(t) ? 'animate-pulse' : '']"></span>
             <div class="flex-1 min-w-0">
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
-                  <p class="text-sm font-medium text-ink-900 break-words">{{ t.title }}</p>
-                  <p class="text-xs text-ink-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <p class="text-sm font-medium text-fg break-words">{{ t.title }}</p>
+                  <p class="text-xs text-fg-3 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span v-if="t.source === 'canvas'" class="inline-flex items-center gap-1"><i class="ph ph-frame-corners"></i>画板任务</span>
                     <span v-else class="inline-flex items-center gap-1"><i class="ph ph-chat-teardrop-text"></i>{{ t.conversation_title || '（会话已删除）' }}</span>
                     <span class="inline-flex items-center gap-1"><i class="ph ph-folder-simple"></i>{{ t.project_name || '不属于项目' }}</span>
                   </p>
                 </div>
-                <span class="task-status shrink-0 text-[11px] px-2 py-0.5 rounded-full border font-medium" :class="statusOf(t).chip">{{ statusOf(t).label }}</span>
+                <span class="task-status chip shrink-0" :class="statusOf(t).chip">{{ statusOf(t).label }}</span>
               </div>
 
               <!-- 只显示任务记录里真实存在的字段；没有百分比对进度作推测 -->
-              <dl class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-2 text-xs">
+              <dl class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-x-5 gap-y-2 text-xs">
                 <div class="min-w-0">
-                  <dt class="text-ink-400">模型</dt>
-                  <dd class="text-ink-800 font-medium truncate" :title="modelText(t)">{{ modelText(t) }}</dd>
+                  <dt class="text-fg-3">模型</dt>
+                  <dd class="text-fg font-medium truncate mt-0.5" :title="modelText(t)">{{ modelText(t) }}</dd>
                 </div>
                 <div class="min-w-0">
-                  <dt class="text-ink-400">实际开始</dt>
-                  <dd class="text-ink-800 font-medium">{{ fmtTime(t.started_at) }}</dd>
+                  <dt class="text-fg-3">实际开始</dt>
+                  <dd class="text-fg font-medium mt-0.5 tabular-nums">{{ fmtTime(t.started_at) }}</dd>
                 </div>
                 <div class="min-w-0">
-                  <dt class="text-ink-400">{{ isActive(t) ? '已用时' : '耗时' }}</dt>
-                  <dd class="task-elapsed text-ink-800 font-medium">
-                    {{ elapsedText(t) }}<span v-if="t.status === 'queued' && !t.started_at && t.queue_position" class="text-ink-400 font-normal">（排在第 {{ t.queue_position }} 位）</span>
+                  <dt class="text-fg-3">{{ isActive(t) ? '已用时' : '耗时' }}</dt>
+                  <dd class="task-elapsed text-fg font-medium mt-0.5 tabular-nums">
+                    {{ elapsedText(t) }}<span v-if="t.status === 'queued' && !t.started_at && t.queue_position" class="text-fg-3 font-normal">（排在第 {{ t.queue_position }} 位）</span>
                   </dd>
                 </div>
                 <div class="min-w-0">
-                  <dt class="text-ink-400">{{ reasonLabel(t) }}</dt>
-                  <dd class="task-step text-ink-800 break-words" :class="{ 'text-red-600': t.status === 'failed' || t.status === 'verify_failed' }">{{ stepText(t) }}</dd>
+                  <dt class="text-fg-3">{{ reasonLabel(t) }}</dt>
+                  <dd class="task-step text-fg break-words mt-0.5" :class="{ 'text-err': t.status === 'failed' || t.status === 'verify_failed' }">{{ stepText(t) }}</dd>
                 </div>
               </dl>
 
               <div v-if="canOpen(t) || isActive(t)" class="mt-3 flex flex-wrap items-center gap-2">
-                <button v-if="canOpen(t)" type="button" @click="openConversation(t)"
-                  class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 transition-colors">
-                  <i class="ph ph-chat-teardrop-text mr-1"></i>打开对话
+                <button v-if="canOpen(t)" type="button" class="btn btn-sm" @click="openConversation(t)">
+                  <i class="ph ph-chat-teardrop-text"></i>打开对话
                 </button>
-                <button v-if="isActive(t)" type="button" @click="cancelTask(t)" :disabled="!!cancelling[t.id]"
-                  class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-red-50 hover:text-red-600 hover:border-red-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                <button v-if="isActive(t)" type="button" class="btn btn-sm btn-danger" @click="cancelTask(t)" :disabled="!!cancelling[t.id]">
                   {{ cancelling[t.id] ? '正在取消...' : (t.status === 'finishing' ? '中断（当前步骤完成后停止）' : '取消') }}
                 </button>
               </div>
@@ -96,32 +89,27 @@
           </div>
         </div>
 
-        <div v-if="tasks.length < total" class="flex justify-center pt-2">
-          <button type="button" @click="fetchTasks({ append: true })" :disabled="loadingMore"
-            class="text-xs font-medium px-4 py-2 rounded-full border border-stone-200 bg-paper text-ink-600 hover:bg-stone-50 disabled:opacity-50 transition-colors">
+        <div v-if="tasks.length < total" class="flex justify-center py-2 border-t border-line-0">
+          <button type="button" @click="fetchTasks({ append: true })" :disabled="loadingMore" class="btn btn-ghost w-full rounded-none">
             {{ loadingMore ? '加载中...' : '加载更多' }}
           </button>
         </div>
       </div>
 
-      <div v-else-if="loading" class="mt-16 text-center text-ink-400 text-sm">加载中...</div>
+      <div v-else-if="loading" class="empty mt-10"><i class="ph ph-circle-notch animate-spin"></i><p>加载中...</p></div>
 
-      <!-- 没有读到任务列表：如实说"没读到"，不显示成"没有任务" -->
-      <div v-else-if="loadFailed" class="mt-16 text-center text-ink-400">
-        <div class="w-12 h-12 bg-stone-100 rounded-full flex items-center justify-center mx-auto mb-3">
-          <i class="ph ph-plug text-2xl text-ink-300"></i>
-        </div>
-        <p class="text-sm font-medium text-ink-700">任务列表没有读到</p>
-        <p class="text-xs mt-1">原因见上方提示。任务本身不受影响。</p>
-        <button type="button" @click="fetchTasks()" class="mt-4 text-xs font-medium px-4 py-2 rounded-full border border-stone-200 bg-paper text-ink-600 hover:bg-stone-50 transition-colors">重试</button>
+      <!-- 没有读到任务列表：如实说“没读到”，不显示成“没有任务” -->
+      <div v-else-if="loadFailed" class="empty mt-10">
+        <i class="ph ph-plug"></i>
+        <p class="empty-title">任务列表没有读到</p>
+        <p>原因见上方提示。任务本身不受影响。</p>
+        <button type="button" @click="fetchTasks()" class="btn mt-4">重试</button>
       </div>
 
-      <div v-else class="mt-16 text-center text-ink-400">
-        <div class="w-12 h-12 bg-stone-100 rounded-full flex items-center justify-center mx-auto mb-3">
-          <i class="ph ph-list-checks text-2xl text-ink-300"></i>
-        </div>
-        <p class="text-sm font-medium text-ink-700">{{ statusFilter === 'active' ? '当前没有进行中的任务' : '没有符合条件的任务' }}</p>
-        <p class="text-xs mt-1">在对话或画板里发送需求后，任务会出现在这里</p>
+      <div v-else class="empty mt-10">
+        <i class="ph ph-list-checks"></i>
+        <p class="empty-title">{{ statusFilter === 'active' ? '当前没有进行中的任务' : '没有符合条件的任务' }}</p>
+        <p>在对话或画板里发送需求后，任务会出现在这里</p>
       </div>
     </div>
   </div>
@@ -131,6 +119,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { createReconnectingSocket } from '../utils/reconnecting-socket'
+import { useWorkspace } from '../composables/useWorkspace'
+import { stamp } from '../utils/datetime'
 
 /**
  * 全局任务中心（TASK-05）。
@@ -157,22 +147,23 @@ const STATUS_TABS = [
   { value: 'verify_failed', label: '应用验证失败' }, { value: 'cancelled', label: '已取消' }
 ]
 const STATUS_META = {
-  queued: { label: '排队中', dot: 'bg-amber-400', chip: 'bg-amber-50 text-amber-700 border-amber-200' },
-  running: { label: '执行中', dot: 'bg-brand-500', chip: 'bg-brand-50 text-brand-700 border-brand-100' },
-  finishing: { label: '正在收尾', dot: 'bg-violet-400', chip: 'bg-violet-50 text-violet-700 border-violet-200' },
-  completed: { label: '已完成', dot: 'bg-emerald-500', chip: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  failed: { label: '执行失败', dot: 'bg-red-500', chip: 'bg-red-50 text-red-700 border-red-200' },
-  verify_failed: { label: '应用验证失败', dot: 'bg-orange-500', chip: 'bg-orange-50 text-orange-700 border-orange-200' },
-  cancelled: { label: '已取消', dot: 'bg-stone-300', chip: 'bg-stone-100 text-ink-500 border-stone-200' }
+  queued: { label: '排队中', dot: 'bg-warn', chip: 'border-amber-500/30 bg-amber-500/10 text-warn' },
+  running: { label: '执行中', dot: 'bg-accent', chip: 'border-accent-soft bg-accent-tint text-accent' },
+  finishing: { label: '正在收尾', dot: 'bg-info', chip: 'border-blue-500/30 bg-blue-500/10 text-info' },
+  completed: { label: '已完成', dot: 'bg-ok', chip: 'border-emerald-500/30 bg-emerald-500/10 text-ok' },
+  failed: { label: '执行失败', dot: 'bg-err', chip: 'border-red-500/30 bg-red-500/10 text-err' },
+  verify_failed: { label: '应用验证失败', dot: 'bg-orange-400', chip: 'border-orange-500/30 bg-orange-500/10 text-orange-400' },
+  cancelled: { label: '已取消', dot: 'bg-line-2', chip: 'border-line bg-raised text-fg-3' }
 }
-const UNKNOWN_STATUS = { label: '未知', dot: 'bg-stone-300', chip: 'bg-stone-100 text-ink-500 border-stone-200' }
+const UNKNOWN_STATUS = { label: '未知', dot: 'bg-line-2', chip: 'border-line bg-raised text-fg-3' }
 const REASON_STATUSES = ['failed', 'verify_failed', 'cancelled']
 
 const tasks = ref([])
 const total = ref(0)
 const statusFilter = ref('active')
 const projectId = ref('')
-const projects = ref([])
+// 项目列表与顶栏、项目页共用同一份
+const { projects, fetchProjects } = useWorkspace()
 const loading = ref(true)
 const loadFailed = ref(false)     // 最近一次读取失败：列表内容未知
 const loadingMore = ref(false)
@@ -224,7 +215,7 @@ function fmtTime(value) {
   if (!value) return '—'
   const d = new Date(value)
   if (Number.isNaN(d.getTime())) return '—'
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+  return stamp(d, true)
 }
 
 function fmtDuration(ms) {
@@ -295,11 +286,6 @@ async function fetchTasks({ append = false } = {}) {
     tasks.value = data
   }
   total.value = reported !== null ? reported : tasks.value.length
-}
-
-async function fetchProjects() {
-  const res = await request('/api/app-projects')
-  if (res.ok && Array.isArray(res.data)) projects.value = res.data.map(p => ({ id: p.id, name: p.name }))
 }
 
 // 切换筛选后从第一页重新读取

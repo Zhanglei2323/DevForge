@@ -1,41 +1,41 @@
 <template>
   <div class="model-profiles-section">
-    <div class="flex items-center justify-between mb-4">
-      <div>
-        <h3 class="font-medium text-ink-900">模型配置</h3>
-        <p class="text-xs text-ink-500 mt-0.5">可保存多份模型配置；新会话默认使用带「默认」标记的那一份，也可以在对话里单独选择</p>
+    <div class="flex items-start justify-between gap-3 mb-4">
+      <div class="min-w-0">
+        <h3 class="text-base font-semibold text-fg">模型配置</h3>
+        <p class="text-xs text-fg-3 mt-1 leading-5">可保存多份模型配置；新对话默认使用带「默认」标记的那一份，也可以在对话里单独选择</p>
       </div>
-      <div class="flex items-center gap-2 shrink-0 ml-3">
-        <span v-if="profiles.length" class="text-[11px] px-2 py-0.5 bg-stone-100 text-ink-500 rounded-full font-medium">{{ profiles.length }} 份</span>
-        <button type="button" @click="startCreate" :disabled="!providers.length || formOpen"
-          class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-          <i class="ph ph-plus mr-1"></i>新增配置
+      <div class="flex items-center gap-2 shrink-0">
+        <span v-if="profiles.length" class="chip">{{ profiles.length }} 份</span>
+        <button type="button" @click="startCreate" :disabled="!providers.length || formOpen" class="btn btn-sm"
+          title="新增一份模型配置">
+          <i class="ph ph-plus"></i>新增配置
         </button>
       </div>
     </div>
 
-    <div v-if="message" class="mb-3 p-3 rounded-lg text-xs font-medium break-words"
-      :class="messageError ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
-      {{ message }}
+    <div v-if="message" class="notice mb-3" :class="messageError ? 'notice-err' : 'notice-ok'" data-testid="profiles-message">
+      <i :class="messageError ? 'ph ph-warning-circle' : 'ph ph-check-circle'"></i>
+      <span class="min-w-0 break-words">{{ message }}</span>
     </div>
 
     <!-- 新增 / 编辑 -->
     <ProfileForm v-if="formOpen" class="mb-4" :providers="providers" :profile="editing" :saving="saving" :hasDefault="hasDefault"
       @save="handleSave" @cancel="closeForm" />
 
-    <div v-if="profiles.length" class="space-y-2">
-      <ProfileCard v-for="p in profiles" :key="p.id" :profile="p" :meta="metaFor(p)" :busy="busy[p.id] || ''" :notice="notices[p.id] || ''"
-        @edit="startEdit(p)" @delete="handleDelete(p)" @set-default="handleSetDefault(p)" @toggle-enabled="handleToggleEnabled(p)"
-        @test-api="handleTest(p, 'test-api')" @test-cli="handleTest(p, 'test-cli')" />
-      <p class="text-[11px] text-ink-400">「测试接口」「测试 CLI」各是一次真实调用，费用很小；接口测试给出准确的失败原因，CLI 测试说明按真实任务的调用方式能否跑通。</p>
+    <div v-if="profiles.length">
+      <div class="panel panel-rows overflow-hidden">
+        <ProfileCard v-for="p in profiles" :key="p.id" :profile="p" :meta="metaFor(p)" :busy="busy[p.id] || ''" :notice="notices[p.id] || ''"
+          @edit="startEdit(p)" @delete="handleDelete(p)" @set-default="handleSetDefault(p)" @toggle-enabled="handleToggleEnabled(p)"
+          @test-api="handleTest(p, 'test-api')" @test-cli="handleTest(p, 'test-cli')" />
+      </div>
+      <p class="text-[11px] text-fg-3 mt-2.5 leading-5"><i class="ph ph-info mr-1"></i>「测试接口」「测试 CLI」各是一次真实调用，费用很小；接口测试给出准确的失败原因，CLI 测试说明按真实任务的调用方式能否跑通。</p>
     </div>
 
-    <div v-else-if="!loading" class="text-center py-10 text-ink-400">
-      <div class="w-12 h-12 bg-stone-100 rounded-full flex items-center justify-center mx-auto mb-3">
-        <i class="ph ph-cpu text-2xl text-ink-300"></i>
-      </div>
-      <p class="text-sm font-medium text-ink-700">暂无模型配置</p>
-      <p class="text-xs mt-1">任务沿用 Claude Code 自己的全局配置（与升级前一致）。<br />新增一份配置后，可以在这里切换默认模型。</p>
+    <div v-else-if="!loading" class="empty">
+      <i class="ph ph-cpu"></i>
+      <p class="empty-title">暂无模型配置</p>
+      <p>任务沿用 Claude Code 自己的全局配置（与升级前一致）。<br />新增一份配置后，可以在这里切换默认模型。</p>
     </div>
   </div>
 </template>

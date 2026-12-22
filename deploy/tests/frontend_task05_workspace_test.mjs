@@ -122,7 +122,7 @@ await section('会话管理', async () => {
   });
   const d = pg.w.document;
   const aside = () => d.querySelector('aside');
-  const titlesOf = () => [...aside().querySelectorAll('div.truncate.font-medium.text-\\[15px\\]')].map(x => x.textContent.trim());
+  const titlesOf = () => [...aside().querySelectorAll('[data-testid="conv-title"]')].map(x => x.textContent.trim());   // TASK-06：列表行的标题带固定的测试标识
   const itemRow = title => [...aside().querySelectorAll('div.group')].find(el => el.querySelector('[title="更多操作"]') && el.querySelector('div.truncate.font-medium')?.textContent.trim() === title);
   const entered = await navTo(pg, '/chat');
   await sleep(300);
@@ -135,7 +135,8 @@ await section('会话管理', async () => {
   note('会话/按时间分组', { ok: groups.includes('今天') && groups.includes('昨天') && groups.includes('更早') && titles[0] === '验收示例对话' && titles.includes('昨天关于登录的讨论') },
     `分组：${[...new Set(groups)].join('、')}；顺序：${titles.join('，')}`);
   note('会话/列表项显示所属项目', { ok: aside().textContent.includes('测试项目') }, aside().textContent.includes('测试项目') ? '项目名显示在会话下方' : '没有显示项目名');
-  note('会话/项目筛选来自项目列表', { ok: reqs(pg, 'GET', '/api/app-projects').length >= 1 && clickText(aside(), '测试项目') && !!lastReq(pg, 'GET', '/api/conversations/list') && lastReq(pg, 'GET', '/api/conversations/list').query.projectId === PROJ },
+    // TASK-06：项目列表由工作台的共享状态在登录后读取一次（之后定时刷新），对话页不再单独请求；这里检查筛选选项来自这份列表、点击后按项目过滤
+  note('会话/项目筛选来自项目列表', { ok: clickText(aside(), '测试项目') && !!lastReq(pg, 'GET', '/api/conversations/list') && lastReq(pg, 'GET', '/api/conversations/list').query.projectId === PROJ },
     `点项目后请求的 projectId=${lastReq(pg, 'GET', '/api/conversations/list')?.query.projectId}`);
   await flush();
   clickText(aside(), '全部');
@@ -231,7 +232,7 @@ await section('会话管理', async () => {
   if (ta) { ta.value = '帮我改一下登录页'; ta.dispatchEvent(new pg.w.Event('input', { bubbles: true })); }
   await flush();
   world.sendStatus = 400; world.sendReply = { success: false, error: '模型配置「配置 B」通过官方安装脚本配置，只有把它设为默认配置后才能使用' };
-  const sendBtn = [...d.querySelectorAll('button')].find(b => /\bw-10\b/.test(b.className) && /rounded-full/.test(b.className) && /bg-brand-500/.test(b.className));
+  const sendBtn = d.querySelector('[data-testid="send-button"]');   // TASK-06：发送按钮带固定的测试标识（不再靠样式类名找）
   sendBtn?.click();
   await sleep(500);
   const bodyText = d.body.textContent;

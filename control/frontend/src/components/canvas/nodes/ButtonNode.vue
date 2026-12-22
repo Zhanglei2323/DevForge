@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full h-full flex flex-col bg-white rounded-lg shadow-sm border border-orange-200 overflow-hidden">
+  <div class="w-full h-full flex flex-col bg-paper rounded-lg shadow-sm border border-orange-200 overflow-hidden">
     <div class="h-7 bg-orange-50 text-xs flex items-center px-2 gap-1.5 shrink-0 border-b border-orange-100">
       <i class="ph ph-cursor-click text-sm text-orange-500"></i>
       <span class="text-orange-700 font-medium">控制按钮</span>

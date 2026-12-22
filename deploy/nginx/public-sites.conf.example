@@ -72,6 +72,9 @@ server {
         proxy_pass http://self_system_control;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
+        # 浏览器地址栏里的原始主机名和端口（含端口）：控制台用它核对只带 Origin 的请求（WebSocket 握手、写请求）的来源。
+        # 域名用标准端口（80 / 443）时它与 Host 相同；用非标准端口时必须有这一行，否则实时连接连不上
+        proxy_set_header X-Forwarded-Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;

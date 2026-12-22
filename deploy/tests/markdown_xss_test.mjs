@@ -175,10 +175,20 @@ const empties = [[undefined, ''], [null, ''], ['', '']].map(([input, want]) => r
 record('正常/空输入', empties, 'undefined / null / 空串 -> 空串=' + empties);
 
 if (!baseline) {
+  // 对话相关的组件：历史消息（ChatPanel.vue）和实时输出（ChatStreamBody.vue，TASK-06 起单独成组件；旧版本的镜像里没有这个文件）
   const chat = readFileSync(APP_DIR + '/src/components/ChatPanel.vue', 'utf8');
+  let stream = '';
+  try { stream = readFileSync(APP_DIR + '/src/components/ChatStreamBody.vue', 'utf8'); } catch { /* 旧版本没有这个组件 */ }
   const mod = readFileSync(MODULE, 'utf8');
-  const wired = /DOMPurify\.sanitize\(/.test(mod) && /\bv-html="renderMd\(/.test(chat) && !/from 'marked'/.test(chat);
-  record('接入点/对话组件只经由渲染模块', wired, '渲染模块内调用 DOMPurify.sanitize=' + /DOMPurify\.sanitize\(/.test(mod) + '；ChatPanel.vue 不再直接使用 marked=' + !/from 'marked'/.test(chat) + '；v-html 只使用 renderMd=' + !/\bv-html="(?!renderMd\()/.test(chat));
+  const sources = [['ChatPanel.vue', chat], ['ChatStreamBody.vue', stream]].filter(([, text]) => text);
+  const vhtmls = (text) => text.match(/\bv-html="[^"]*"/g) || [];
+  // 每一处 v-html 只能是 renderMd(...)，或者 ChatPanel.vue 里包了一层缓存的 renderedMsg(m)（它内部调用的也是 renderMd）
+  const cachedOk = (text) => /function renderedMsg\([^)]*\)\s*\{[^}]*\brenderMd\(/.test(text);
+  const viaRenderer = sources.every(([, text]) => vhtmls(text).every((x) => /^v-html="renderMd\(/.test(x) || (x === 'v-html="renderedMsg(m)"' && cachedOk(text))));
+  const total = sources.reduce((n, [, text]) => n + vhtmls(text).length, 0);
+  const noMarked = sources.every(([, text]) => !/from 'marked'/.test(text));
+  const wired = /DOMPurify\.sanitize\(/.test(mod) && viaRenderer && total > 0 && noMarked;
+  record('接入点/对话组件只经由渲染模块', wired, '渲染模块内调用 DOMPurify.sanitize=' + /DOMPurify\.sanitize\(/.test(mod) + '；对话组件（' + sources.map(([name]) => name).join('、') + '）不再直接使用 marked=' + noMarked + '；v-html 只使用渲染模块=' + viaRenderer + '（共 ' + total + ' 处）');
 }
 
 // 可选：把一次真实模型回复（chat_stream_test.py 保存的文件）用同一个渲染模块再渲染一遍

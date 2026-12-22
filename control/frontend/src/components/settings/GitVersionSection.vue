@@ -1,242 +1,223 @@
 <template>
-  <div class="space-y-5">
-    <!-- 标题 -->
-    <div class="flex items-start justify-between gap-3">
-      <div>
-        <h3 class="font-medium text-ink-900">Git 版本管理</h3>
-        <p class="text-xs text-ink-500 mt-0.5">DEV 与 PROD 各自运行的版本、提交历史、整体回退和生产发布</p>
-      </div>
-      <button data-testid="refresh" @click="refreshAll" title="刷新"
-        class="w-8 h-8 shrink-0 flex items-center justify-center text-ink-400 hover:text-ink-900 hover:bg-stone-100 rounded-full transition-colors">
-        <i class="ph ph-arrows-clockwise text-sm" :class="{ 'animate-spin': refreshing }"></i>
-      </button>
-    </div>
-
+  <div class="space-y-4">
     <!-- 回退结果 -->
-    <div v-if="gitMessage" data-testid="git-message" class="p-3 rounded-lg text-xs font-medium"
-      :class="gitMessageError ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
-      {{ gitMessage }}
+    <div v-if="gitMessage" data-testid="git-message" class="notice" :class="gitMessageError ? 'notice-err' : 'notice-ok'">
+      <i :class="gitMessageError ? 'ph ph-x-circle' : 'ph ph-check-circle'"></i>
+      <span>{{ gitMessage }}</span>
     </div>
 
     <!-- ==================== 当前版本 ==================== -->
-    <div>
-      <h4 class="text-sm font-medium text-ink-900 mb-2">当前版本</h4>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <!-- DEV：直接运行工作区代码 -->
-        <div data-testid="dev-version" class="p-3 rounded-xl border bg-surface border-stone-200">
-          <div class="flex items-center gap-2 mb-2">
-            <span class="text-[10px] px-2 py-0.5 rounded-full font-medium bg-brand-500 text-white">DEV</span>
-            <span class="text-[11px] text-ink-400">开发环境</span>
-          </div>
-          <template v-if="versions.dev">
-            <div class="flex items-center gap-2 min-w-0">
-              <code class="text-xs font-mono text-brand-600 bg-brand-50 px-1.5 py-0.5 rounded">{{ versions.dev.shortCommit }}</code>
-              <span v-if="versions.dev.branch" class="text-[11px] text-ink-400 truncate">{{ versions.dev.branch }}</span>
-            </div>
-            <p class="text-sm text-ink-700 mt-1.5 break-words">{{ versions.dev.message }}</p>
-            <p class="text-[11px] text-ink-400 mt-1">{{ formatDate(versions.dev.date) }}</p>
-            <p class="text-[11px] mt-1.5" :class="versions.dev.dirtyCount > 0 ? 'text-amber-600' : 'text-ink-400'">
-              <i :class="versions.dev.dirtyCount > 0 ? 'ph-fill ph-warning' : 'ph-fill ph-check-circle'" class="mr-0.5"></i>
-              <span data-testid="dev-dirty">{{ versions.dev.dirtyCount > 0 ? `工作区有 ${versions.dev.dirtyCount} 处未提交的改动` : '工作区没有未提交的改动' }}</span>
-            </p>
-            <p class="text-[11px] text-ink-400 mt-1.5 pt-1.5 border-t border-stone-200">来源：{{ versions.dev.source }}</p>
-          </template>
-          <p v-else class="text-sm text-ink-400 py-2">{{ versionsLoading ? '读取中...' : '无法取得 DEV 的版本（代码仓库还没有提交，或暂时不可用）' }}</p>
-        </div>
-
-        <!-- PROD：来自发布记录；取不到时不显示猜测值 -->
-        <div data-testid="prod-version" class="p-3 rounded-xl border bg-surface" :class="prodCardClass">
-          <div class="flex items-center gap-2 mb-2">
-            <span class="text-[10px] px-2 py-0.5 rounded-full font-medium"
-              :class="versions.prod.reliable ? 'bg-ink-900 text-white' : 'bg-stone-200 text-ink-600'">PROD</span>
-            <span class="text-[11px] text-ink-400">生产环境</span>
-            <span v-if="prodRunning === false" class="text-[11px] text-red-600 ml-auto">容器未运行</span>
-          </div>
-          <template v-if="versions.prod.reliable">
-            <div class="flex items-center gap-2 flex-wrap">
-              <code class="text-xs font-mono text-brand-600 bg-brand-50 px-1.5 py-0.5 rounded">{{ versions.prod.shortCommit }}</code>
-              <span v-if="versions.prod.publishStatus === 'degraded'"
-                class="text-[10px] px-2 py-0.5 bg-red-50 text-red-600 border border-red-200 rounded-full font-medium">该次发布构建失败</span>
-            </div>
-            <p class="text-sm text-ink-700 mt-1.5 break-words">{{ versions.prod.message }}</p>
-            <p v-if="versions.prod.date || versions.prod.publishedAt" class="text-[11px] text-ink-400 mt-1">
-              <span v-if="versions.prod.date">提交于 {{ formatDate(versions.prod.date) }} · </span><span v-if="versions.prod.publishedAt">发布于 {{ formatDate(versions.prod.publishedAt) }}</span>
-            </p>
-            <p v-if="versions.prod.dirtyCount > 0" class="text-[11px] text-amber-600 mt-1">
-              <i class="ph-fill ph-warning mr-0.5"></i>发布时工作区有 {{ versions.prod.dirtyCount }} 处未提交的改动
-            </p>
-            <p class="text-[11px] text-ink-400 mt-1.5 pt-1.5 border-t border-stone-200">来源：{{ versions.prod.source }}</p>
-          </template>
-          <template v-else>
-            <p class="text-sm font-medium text-ink-700" data-testid="prod-unknown">无法可靠取得 PROD 正在运行的版本</p>
-            <p class="text-xs text-ink-500 mt-1">{{ versions.prod.reason }}</p>
-          </template>
-        </div>
-      </div>
-      <p class="text-[11px] text-ink-400 mt-2"><i class="ph ph-info mr-0.5"></i>{{ versionHint }}</p>
-    </div>
-
-    <!-- ==================== 发布到生产环境 ==================== -->
-    <div class="p-3 rounded-xl border bg-surface border-stone-200 space-y-3">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <h4 class="text-sm font-medium text-ink-900">发布到生产环境</h4>
-          <p class="text-[11px] text-ink-500 mt-0.5">重新构建前端并重启生产容器，通常一分钟左右。结果以生产容器的日志为准，构建失败会显示原因。</p>
-        </div>
-        <button data-testid="publish-button" @click="askPublish" :disabled="publishBusy"
-          class="shrink-0 text-xs font-medium px-4 py-1.5 bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-          <i v-if="publishBusy" class="ph ph-circle-notch animate-spin mr-1"></i>
-          {{ publishStarting ? '正在发起...' : publishing ? '发布中...' : '发布到生产环境' }}
+    <section class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">当前版本</h3>
+        <button data-testid="refresh" @click="refreshAll" title="刷新" class="icon-btn icon-btn-sm" :disabled="refreshing">
+          <i class="ph ph-arrows-clockwise" :class="{ 'animate-spin': refreshing }"></i>
         </button>
       </div>
+      <div class="p-4">
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+          <!-- DEV：直接运行工作区代码 -->
+          <div data-testid="dev-version" class="version-card">
+            <div class="flex items-center gap-2 mb-3">
+              <span class="env-tag env-tag-dev">DEV</span>
+              <span class="text-xs text-fg-3">开发环境</span>
+            </div>
+            <template v-if="versions.dev">
+              <div class="flex items-center gap-2 min-w-0">
+                <code class="mono text-accent">{{ versions.dev.shortCommit }}</code>
+                <span v-if="versions.dev.branch" class="text-xs text-fg-3 truncate">{{ versions.dev.branch }}</span>
+              </div>
+              <p class="text-[13px] text-fg mt-2 break-words">{{ versions.dev.message }}</p>
+              <p class="text-xs text-fg-3 mt-1">{{ formatDate(versions.dev.date) }}</p>
+              <p class="text-xs mt-2" :class="versions.dev.dirtyCount > 0 ? 'text-warn' : 'text-fg-3'">
+                <i :class="versions.dev.dirtyCount > 0 ? 'ph ph-warning' : 'ph ph-check-circle'" class="mr-1"></i>
+                <span data-testid="dev-dirty">{{ versions.dev.dirtyCount > 0 ? `工作区有 ${versions.dev.dirtyCount} 处未提交的改动` : '工作区没有未提交的改动' }}</span>
+              </p>
+              <p class="text-xs text-fg-3 mt-2 pt-2 border-t border-line-0">来源：{{ versions.dev.source }}</p>
+            </template>
+            <p v-else class="text-[13px] text-fg-3 py-2">{{ versionsLoading ? '读取中…' : '无法取得 DEV 的版本（代码仓库还没有提交，或暂时不可用）' }}</p>
+          </div>
 
-      <p v-if="publishError" data-testid="publish-error" class="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{{ publishError }}</p>
-      <p v-if="publishStatusError" data-testid="publish-status-error" class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">读取发布状态失败：{{ publishStatusError }}</p>
-
-      <!-- 发布记录：最新一条来自实时状态，其余来自记录接口 -->
-      <div>
-        <div class="flex items-center justify-between mb-2 gap-3">
-          <h4 class="text-sm font-medium text-ink-900">发布记录</h4>
-          <span class="text-[11px] text-ink-400">{{ recordsTotal }} 条</span>
+          <!-- PROD：来自发布记录；取不到时不显示猜测值 -->
+          <div data-testid="prod-version" class="version-card" :class="prodCardClass">
+            <div class="flex items-center gap-2 mb-3">
+              <span class="env-tag" :class="versions.prod.reliable ? 'env-tag-prod' : 'bg-line text-fg-2'">PROD</span>
+              <span class="text-xs text-fg-3">生产环境</span>
+              <span v-if="prodRunning === false" class="text-xs text-err ml-auto">容器未运行</span>
+            </div>
+            <template v-if="versions.prod.reliable">
+              <div class="flex items-center gap-2 flex-wrap">
+                <code class="mono text-accent">{{ versions.prod.shortCommit }}</code>
+                <span v-if="versions.prod.publishStatus === 'degraded'" class="chip border-red-200 bg-red-50 text-err">该次发布构建失败</span>
+              </div>
+              <p class="text-[13px] text-fg mt-2 break-words">{{ versions.prod.message }}</p>
+              <p v-if="versions.prod.date || versions.prod.publishedAt" class="text-xs text-fg-3 mt-1">
+                <span v-if="versions.prod.date">提交于 {{ formatDate(versions.prod.date) }} · </span><span v-if="versions.prod.publishedAt">发布于 {{ formatDate(versions.prod.publishedAt) }}</span>
+              </p>
+              <p v-if="versions.prod.dirtyCount > 0" class="text-xs text-warn mt-1">
+                <i class="ph ph-warning mr-1"></i>发布时工作区有 {{ versions.prod.dirtyCount }} 处未提交的改动
+              </p>
+              <p class="text-xs text-fg-3 mt-2 pt-2 border-t border-line-0">来源：{{ versions.prod.source }}</p>
+            </template>
+            <template v-else>
+              <p class="text-[13px] font-medium text-fg-2" data-testid="prod-unknown">无法可靠取得 PROD 正在运行的版本</p>
+              <p class="text-xs text-fg-3 mt-1">{{ versions.prod.reason }}</p>
+            </template>
+          </div>
         </div>
+        <p class="text-xs text-fg-3 mt-3"><i class="ph ph-info mr-1"></i>{{ versionHint }}</p>
+      </div>
+    </section>
 
-        <div v-if="displayRecords.length" data-testid="publish-records" class="space-y-1.5">
-          <div v-for="rec in displayRecords" :key="rec.id" data-testid="publish-record" :data-status="rec.status" :data-id="rec.id"
-            class="p-2.5 rounded-xl border transition-colors"
-            :class="rec.status === 'building' ? 'bg-amber-50/40 border-amber-200' : 'bg-paper border-stone-200'">
-            <div class="flex items-start gap-2.5">
+    <!-- ==================== 发布到生产环境 ==================== -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="min-w-0">
+          <h3 class="panel-title">发布到生产环境</h3>
+          <p class="text-xs text-fg-3 mt-0.5">重新构建前端并重启生产容器，通常一分钟左右。结果以生产容器的日志为准，构建失败会显示原因。</p>
+        </div>
+        <button data-testid="publish-button" @click="askPublish" :disabled="publishBusy"
+          class="btn btn-primary panel-head-side">
+          <i v-if="publishBusy" class="ph ph-circle-notch animate-spin"></i>
+          {{ publishStarting ? '正在发起…' : publishing ? '发布中…' : '发布到生产环境' }}
+        </button>
+      </div>
+      <div class="p-4 space-y-3">
+        <p v-if="publishError" data-testid="publish-error" class="notice notice-err"><i class="ph ph-warning-circle"></i><span>{{ publishError }}</span></p>
+        <p v-if="publishStatusError" data-testid="publish-status-error" class="notice notice-warn"><i class="ph ph-warning"></i><span>读取发布状态失败：{{ publishStatusError }}</span></p>
+
+        <!-- 发布记录：最新一条来自实时状态，其余来自记录接口 -->
+        <div>
+          <div class="flex items-center justify-between mb-2 gap-3">
+            <h4 class="text-[13px] font-semibold text-fg">发布记录</h4>
+            <span class="text-xs text-fg-3">{{ recordsTotal }} 条</span>
+          </div>
+
+          <div v-if="displayRecords.length" data-testid="publish-records" class="border border-line rounded-md overflow-hidden">
+            <div v-for="rec in displayRecords" :key="rec.id" data-testid="publish-record" :data-status="rec.status" :data-id="rec.id"
+              class="flex items-start gap-3 px-3.5 py-2.5 border-b border-line-0 last:border-b-0"
+              :class="rec.status === 'building' ? 'bg-amber-50/40' : 'bg-panel'">
               <i class="text-base mt-0.5 shrink-0" :class="[PUBLISH_ICON[rec.status] || PUBLISH_ICON.unknown, PUBLISH_ICON_TONE[rec.status] || PUBLISH_ICON_TONE.unknown]"></i>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-xs font-medium px-2 py-0.5 rounded-full border" :class="PUBLISH_TONE[rec.status] || PUBLISH_TONE.unknown">{{ publishStatusLabel(rec) }}</span>
-                  <span class="text-[11px] text-ink-400">{{ formatDate(rec.startedAt) }}</span>
-                  <span v-if="typeof rec.durationMs === 'number'" class="text-[11px] text-ink-400">耗时 {{ formatDuration(rec.durationMs) }}</span>
-                  <code v-if="rec.shortCommit" class="text-[11px] font-mono text-ink-500">{{ rec.shortCommit }}</code>
+                  <span class="chip" :class="PUBLISH_TONE[rec.status] || PUBLISH_TONE.unknown">{{ publishStatusLabel(rec) }}</span>
+                  <span class="text-xs text-fg-3 tabular-nums">{{ formatDate(rec.startedAt) }}</span>
+                  <span v-if="typeof rec.durationMs === 'number'" class="text-xs text-fg-3">耗时 {{ formatDuration(rec.durationMs) }}</span>
+                  <code v-if="rec.shortCommit" class="mono text-fg-3">{{ rec.shortCommit }}</code>
                 </div>
-                <p v-if="rec.commitMessage" class="text-xs text-ink-700 mt-1 break-words">{{ rec.commitMessage }}</p>
-                <p v-if="rec.reason" class="text-xs mt-1 break-words" :class="needsAttention(rec) ? 'text-red-600' : 'text-ink-600'">{{ rec.reason }}</p>
-                <p v-if="rec.detail" class="text-[11px] text-ink-500 mt-0.5 break-words">{{ rec.detail }}</p>
-                <p v-if="rec.dirtyLabel" class="text-[11px] text-amber-600 mt-0.5">{{ rec.dirtyLabel }}</p>
+                <p v-if="rec.commitMessage" class="text-[13px] text-fg-2 mt-1.5 break-words">{{ rec.commitMessage }}</p>
+                <p v-if="rec.reason" class="text-xs mt-1 break-words" :class="needsAttention(rec) ? 'text-err' : 'text-fg-3'">{{ rec.reason }}</p>
+                <p v-if="rec.detail" class="text-xs text-fg-3 mt-0.5 break-words">{{ rec.detail }}</p>
+                <p v-if="rec.dirtyLabel" class="text-xs text-warn mt-0.5">{{ rec.dirtyLabel }}</p>
                 <button v-if="rec.status === 'timeout' || rec.status === 'unknown'" data-testid="publish-recheck" :data-id="rec.id"
-                  @click="recheckRecord(rec)" :disabled="recheckingId === rec.id"
-                  class="mt-2 text-xs font-medium px-3 py-1 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 transition-colors">
-                  {{ recheckingId === rec.id ? '检查中...' : '重新检查' }}
+                  @click="recheckRecord(rec)" :disabled="recheckingId === rec.id" class="btn btn-sm mt-2">
+                  {{ recheckingId === rec.id ? '检查中…' : '重新检查' }}
                 </button>
               </div>
             </div>
           </div>
-        </div>
-        <p v-else class="text-xs text-ink-400 py-3 text-center">{{ recordsLoading ? '读取中...' : '还没有发布记录' }}</p>
+          <p v-else class="text-xs text-fg-3 py-3 text-center">{{ recordsLoading ? '读取中…' : '还没有发布记录' }}</p>
 
-        <button v-if="recordsTotal > records.length" data-testid="records-more" @click="fetchRecords(true)" :disabled="recordsLoading"
-          class="mt-2 w-full text-xs font-medium py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 transition-colors">
-          {{ recordsLoading ? '读取中...' : '加载更早的记录' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- ==================== 提交历史 ==================== -->
-    <div>
-      <div class="flex items-center justify-between mb-2 gap-3">
-        <h4 class="text-sm font-medium text-ink-900">提交历史</h4>
-        <span class="text-[11px] text-ink-400 shrink-0">{{ commitsQ ? `匹配 ${commitsTotal} 条` : `共 ${commitsTotal} 条` }}</span>
-      </div>
-
-      <div class="relative mb-2">
-        <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-ink-300 text-sm"></i>
-        <input data-testid="commit-search" v-model="searchInput" placeholder="按提交说明搜索"
-          class="w-full pl-8 pr-8 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors" />
-        <button v-if="searchInput" data-testid="commit-search-clear" @click="searchInput = ''" title="清除搜索"
-          class="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center text-ink-300 hover:text-ink-700 transition-colors">
-          <i class="ph ph-x text-xs"></i>
-        </button>
-      </div>
-
-      <div v-if="commits.length" class="space-y-1.5">
-        <div v-for="c in commits" :key="c.commit || c.hash" data-testid="commit-row" :data-hash="c.hash"
-          class="group flex items-center gap-3 p-3 rounded-xl border transition-colors"
-          :class="c.current ? 'bg-brand-50/50 border-brand-200' : 'bg-surface border-stone-200 hover:border-stone-300'">
-          <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-2">
-              <code class="text-xs font-mono text-brand-600 bg-brand-50 px-1.5 py-0.5 rounded">{{ c.hash }}</code>
-              <span v-if="c.current" class="text-[10px] px-2 py-0.5 bg-brand-500 text-white rounded-full font-medium">当前</span>
-            </div>
-            <p class="text-sm text-ink-700 mt-1 break-words">{{ c.message }}</p>
-            <p class="text-[11px] text-ink-400 mt-0.5">{{ formatDate(c.date) }}<template v-if="c.author"> · {{ c.author }}</template></p>
-          </div>
-          <button v-if="!c.current" data-testid="rollback-button" :data-hash="c.hash" @click="askCheckout(c)" :disabled="gitLoading"
-            class="shrink-0 text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition-all disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100">
-            整体回退
+          <button v-if="recordsTotal > records.length" data-testid="records-more" @click="fetchRecords(true)" :disabled="recordsLoading"
+            class="btn btn-sm btn-ghost w-full mt-2">
+            {{ recordsLoading ? '读取中…' : '加载更早的记录' }}
           </button>
         </div>
       </div>
-      <div v-else-if="!gitLoading" class="text-center py-8 text-ink-400">
-        <p class="text-sm font-medium text-ink-700">{{ commitsError ? '读取提交历史失败' : commitsQ ? `没有匹配"${commitsQ}"的提交` : '暂无提交记录' }}</p>
-        <p class="text-xs mt-1">{{ commitsError ? commitsError : commitsQ ? '换一个关键词试试' : '通过对话创建页面后会自动记录代码版本' }}</p>
-      </div>
+    </section>
 
-      <div v-if="commitsTotal > commitsLimit" class="flex items-center justify-between mt-2 text-xs text-ink-500">
-        <button data-testid="commits-prev" @click="changeCommitsPage(-1)" :disabled="commitsOffset === 0 || gitLoading"
-          class="px-3 py-1.5 rounded-full border border-stone-200 hover:bg-stone-50 disabled:opacity-40 transition-colors">上一页</button>
-        <span data-testid="commits-page">第 {{ commitsPage }} / {{ commitsPages }} 页</span>
-        <button data-testid="commits-next" @click="changeCommitsPage(1)" :disabled="commitsOffset + commitsLimit >= commitsTotal || gitLoading"
-          class="px-3 py-1.5 rounded-full border border-stone-200 hover:bg-stone-50 disabled:opacity-40 transition-colors">下一页</button>
+    <!-- ==================== 提交历史 ==================== -->
+    <section class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">提交历史</h3>
+        <span class="text-xs text-fg-3 shrink-0">{{ commitsQ ? `匹配 ${commitsTotal} 条` : `共 ${commitsTotal} 条` }}</span>
       </div>
+      <div class="p-4">
+        <div class="search-box mb-3">
+          <i class="ph ph-magnifying-glass"></i>
+          <input data-testid="commit-search" v-model="searchInput" placeholder="按提交说明搜索" class="input" />
+          <button v-if="searchInput" data-testid="commit-search-clear" @click="searchInput = ''" title="清除搜索"
+            class="icon-btn icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2"><i class="ph ph-x"></i></button>
+        </div>
 
-      <p class="text-[11px] text-ink-400 mt-2">
-        <i class="ph ph-info mr-0.5"></i>所有应用共用同一个代码仓库：回退是整体回退，会影响全部应用，不支持只回退单个项目。回退只改变 DEV 的代码，PROD 要重新发布后才会变化。
-      </p>
-    </div>
+        <div v-if="commits.length" class="border border-line rounded-md overflow-hidden">
+          <div v-for="c in commits" :key="c.commit || c.hash" data-testid="commit-row" :data-hash="c.hash"
+            class="group flex items-center gap-3 px-3.5 py-2.5 border-b border-line-0 last:border-b-0 transition-colors"
+            :class="c.current ? 'bg-accent-tint' : 'hover:bg-stone-50'">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <code class="mono" :class="c.current ? 'text-accent' : 'text-fg-2'">{{ c.hash }}</code>
+                <span v-if="c.current" class="chip border-accent-soft bg-accent-soft text-accent">当前</span>
+              </div>
+              <p class="text-[13px] text-fg mt-1 break-words">{{ c.message }}</p>
+              <p class="text-xs text-fg-3 mt-0.5">{{ formatDate(c.date) }}<template v-if="c.author"> · {{ c.author }}</template></p>
+            </div>
+            <button v-if="!c.current" data-testid="rollback-button" :data-hash="c.hash" @click="askCheckout(c)" :disabled="gitLoading"
+              class="btn btn-sm shrink-0 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100">
+              整体回退
+            </button>
+          </div>
+        </div>
+        <div v-else-if="!gitLoading" class="empty">
+          <i class="ph ph-git-commit"></i>
+          <p class="empty-title">{{ commitsError ? '读取提交历史失败' : commitsQ ? `没有匹配"${commitsQ}"的提交` : '暂无提交记录' }}</p>
+          <p>{{ commitsError ? commitsError : commitsQ ? '换一个关键词试试' : '通过对话创建页面后会自动记录代码版本' }}</p>
+        </div>
+
+        <div v-if="commitsTotal > commitsLimit" class="flex items-center justify-between mt-3 text-xs text-fg-2">
+          <button data-testid="commits-prev" @click="changeCommitsPage(-1)" :disabled="commitsOffset === 0 || gitLoading" class="btn btn-sm">上一页</button>
+          <span data-testid="commits-page" class="tabular-nums">第 {{ commitsPage }} / {{ commitsPages }} 页</span>
+          <button data-testid="commits-next" @click="changeCommitsPage(1)" :disabled="commitsOffset + commitsLimit >= commitsTotal || gitLoading" class="btn btn-sm">下一页</button>
+        </div>
+
+        <p class="text-xs text-fg-3 mt-3">
+          <i class="ph ph-info mr-1"></i>所有应用共用同一个代码仓库：回退是整体回退，会影响全部应用，不支持只回退单个项目。回退只改变 DEV 的代码，PROD 要重新发布后才会变化。
+        </p>
+      </div>
+    </section>
 
     <!-- ==================== 整体回退的双重确认 ==================== -->
     <Teleport to="body">
       <div v-if="rollback.step" data-testid="rollback-dialog" :data-step="rollback.step" class="fixed inset-0 z-[110] flex items-center justify-center p-4">
-        <div class="absolute inset-0 bg-ink-900/30 backdrop-blur-[3px]" @click="closeRollback"></div>
-        <div class="relative bg-paper rounded-2xl shadow-float border border-stone-200 w-full max-w-md overflow-hidden animate-fade-in-up">
+        <div class="modal-backdrop" @click="closeRollback"></div>
+        <div class="modal w-full max-w-md animate-fade-in-up">
           <!-- 第一步：说明影响范围 -->
           <template v-if="rollback.step === 1">
-            <div class="px-6 pt-5 pb-3">
-              <div class="flex items-center gap-2 mb-3">
-                <div class="w-9 h-9 rounded-full bg-amber-50 flex items-center justify-center text-amber-500 shrink-0">
-                  <i class="ph-duotone ph-warning text-lg"></i>
-                </div>
-                <h4 class="font-serif font-medium text-ink-900">整体回退到 {{ rollback.hash }}？</h4>
+            <div class="px-5 pt-5 pb-4">
+              <div class="flex items-center gap-2.5 mb-3">
+                <span class="inline-flex items-center justify-center w-8 h-8 rounded-md bg-amber-50 text-warn shrink-0"><i class="ph ph-warning text-lg"></i></span>
+                <h4 class="text-[15px] font-semibold text-fg">整体回退到 {{ rollback.hash }}？</h4>
               </div>
-              <p class="text-sm text-ink-700 break-words">{{ rollback.message }}</p>
-              <ul class="mt-3 space-y-1.5 text-xs text-ink-600 list-disc pl-4">
-                <li>所有应用共用同一个代码仓库，这是<b>整体回退</b>，会影响全部应用（不支持只回退单个项目）。</li>
+              <p class="text-[13px] text-fg-2 break-words">{{ rollback.message }}</p>
+              <ul class="mt-3 space-y-1.5 text-xs text-fg-2 list-disc pl-4 leading-5">
+                <li>所有应用共用同一个代码仓库，这是<b class="text-fg">整体回退</b>，会影响全部应用（不支持只回退单个项目）。</li>
                 <li>只回退 DEV 的代码，开发环境会自动重启；PROD 不变，要重新发布后才会变化。</li>
                 <li>回退前的代码会先自动保存成一个提交，已有的历史版本不会被删除。</li>
                 <li>这个版本里已有的文件会还原成当时的内容；这个版本之后新建的文件不会被删除。</li>
               </ul>
             </div>
-            <div class="flex border-t border-stone-100">
-              <button data-testid="rollback-cancel" @click="closeRollback"
-                class="flex-1 py-3.5 text-sm text-ink-500 hover:bg-stone-50 transition-colors font-medium">取消</button>
-              <button data-testid="rollback-next" @click="rollback.step = 2"
-                class="flex-1 py-3.5 text-sm text-amber-700 hover:bg-amber-50 transition-colors font-medium border-l border-stone-100">继续</button>
+            <div class="grid grid-cols-2 border-t border-line">
+              <button data-testid="rollback-cancel" @click="closeRollback" class="btn btn-ghost rounded-none h-12">取消</button>
+              <button data-testid="rollback-next" @click="rollback.step = 2" class="btn rounded-none h-12 text-warn border-l border-line bg-amber-50/60 hover:bg-amber-50">继续</button>
             </div>
           </template>
 
           <!-- 第二步：再次确认 -->
           <template v-else>
-            <div class="px-6 pt-5 pb-3">
-              <div class="flex items-center gap-2 mb-3">
-                <div class="w-9 h-9 rounded-full bg-red-50 flex items-center justify-center text-red-500 shrink-0">
-                  <i class="ph-fill ph-warning-circle text-lg"></i>
-                </div>
-                <h4 class="font-serif font-medium text-ink-900">再次确认</h4>
+            <div class="px-5 pt-5 pb-4">
+              <div class="flex items-center gap-2.5 mb-3">
+                <span class="inline-flex items-center justify-center w-8 h-8 rounded-md bg-red-50 text-err shrink-0"><i class="ph ph-warning-circle text-lg"></i></span>
+                <h4 class="text-[15px] font-semibold text-fg">再次确认</h4>
               </div>
-              <p class="text-sm text-ink-700">即将把<b>全部应用</b>的代码回退到 <code class="font-mono text-brand-600">{{ rollback.hash }}</code>：</p>
-              <p class="text-sm text-ink-700 mt-1 break-words">{{ rollback.message }}</p>
-              <p class="text-xs text-ink-500 mt-3">这个操作会影响所有应用，并且只对 DEV 生效。确定要继续吗？</p>
+              <p class="text-[13px] text-fg-2">即将把<b class="text-fg">全部应用</b>的代码回退到 <code class="mono text-accent">{{ rollback.hash }}</code>：</p>
+              <p class="text-[13px] text-fg-2 mt-1 break-words">{{ rollback.message }}</p>
+              <p class="text-xs text-fg-3 mt-3">这个操作会影响所有应用，并且只对 DEV 生效。确定要继续吗？</p>
             </div>
-            <div class="flex border-t border-stone-100">
-              <button data-testid="rollback-cancel" @click="closeRollback"
-                class="flex-1 py-3.5 text-sm text-ink-500 hover:bg-stone-50 transition-colors font-medium">取消</button>
+            <div class="grid grid-cols-2 border-t border-line">
+              <button data-testid="rollback-cancel" @click="closeRollback" class="btn btn-ghost rounded-none h-12">取消</button>
               <button data-testid="rollback-confirm" @click="confirmRollback" :disabled="gitLoading"
-                class="flex-1 py-3.5 text-sm text-red-600 hover:bg-red-50 transition-colors font-medium border-l border-stone-100 disabled:opacity-40">
-                {{ gitLoading ? '回退中...' : '确认整体回退' }}
+                class="btn btn-danger rounded-none h-12 border-l border-line hover:bg-red-50 hover:border-red-200">
+                {{ gitLoading ? '回退中…' : '确认整体回退' }}
               </button>
             </div>
           </template>
@@ -251,11 +232,12 @@ import { ref, computed, watch, onUnmounted } from 'vue'
 import {
   usePublish, PUBLISH_TONE, PUBLISH_ICON, PUBLISH_ICON_TONE, publishStatusLabel, formatDuration
 } from '../../composables/usePublish'
+import { stamp } from '../../utils/datetime'
 
 const props = defineProps({ visible: Boolean })
 const API = ''
 
-// ---- 发布状态：与页面集合的"发布"按钮共用同一份数据、同一条实时连接 ----
+// ---- 发布状态：与项目页的"发布"按钮共用同一份数据、同一条实时连接 ----
 const {
   latest: latestPublish, publishing, starting: publishStarting, busy: publishBusy,
   error: publishError, statusError: publishStatusError, prodRunning, lastFinished: lastFinishedPublish,
@@ -284,8 +266,8 @@ async function fetchVersions() {
 
 const prodCardClass = computed(() => {
   const prod = versions.value.prod
-  if (!prod.reliable) return 'border-stone-200'
-  return prod.publishStatus === 'degraded' ? 'border-red-200' : 'border-stone-200'
+  if (!prod.reliable) return 'border-line'
+  return prod.publishStatus === 'degraded' ? 'border-red-200' : 'border-line'
 })
 
 const versionHint = computed(() => {
@@ -497,7 +479,7 @@ async function refreshAll() {
 }
 
 watch(() => props.visible, (v) => {
-  // 面板不可见时不轮询发布状态；变为可见时读取一次
+  // 页面不可见时不轮询发布状态；变为可见时读取一次
   setPublishActive(v)
   if (v) {
     fetchVersions()
@@ -510,7 +492,7 @@ function formatDate(s) {
   if (!s) return ''
   const d = new Date(s)
   if (isNaN(d.getTime())) return String(s)
-  return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
+  return stamp(d)
 }
 
 onUnmounted(() => {

@@ -1,6 +1,6 @@
 <template>
   <div
-    class="w-full h-full bg-white rounded-lg shadow-sm border p-3 flex flex-col gap-2 overflow-hidden"
+    class="w-full h-full bg-paper rounded-lg shadow-sm border p-3 flex flex-col gap-2 overflow-hidden"
     :class="borderClass"
   >
     <!-- Status indicator -->
@@ -10,11 +10,11 @@
         <span class="text-xs font-medium text-brand-600">处理中</span>
       </div>
       <div v-else-if="content?.status === 'completed'" class="flex items-center gap-1.5">
-        <i class="ph-fill ph-check-circle text-green-500 text-base"></i>
+        <i class="ph ph-check-circle text-green-500 text-base"></i>
         <span class="text-xs font-medium text-green-600">已完成</span>
       </div>
       <div v-else-if="content?.status === 'error'" class="flex items-center gap-1.5">
-        <i class="ph-fill ph-x-circle text-red-500 text-base"></i>
+        <i class="ph ph-x-circle text-red-500 text-base"></i>
         <span class="text-xs font-medium text-red-600">出错</span>
       </div>
       <div v-else class="flex items-center gap-1.5">
@@ -32,7 +32,7 @@
       <div v-for="(item, i) in todoItems" :key="i"
         class="flex items-start gap-1.5 py-0.5"
         :class="item.done ? 'text-ink-300' : 'text-ink-700'">
-        <i :class="item.done ? 'ph-fill ph-check-circle text-brand-400' : 'ph ph-circle-dashed text-ink-300 animate-pulse'" class="text-xs mt-0.5 shrink-0"></i>
+        <i :class="item.done ? 'ph ph-check-circle text-brand-400' : 'ph ph-circle-dashed text-ink-300 animate-pulse'" class="text-xs mt-0.5 shrink-0"></i>
         <span class="text-xs leading-snug" :class="item.done ? 'line-through' : ''">{{ item.text }}</span>
       </div>
     </div>

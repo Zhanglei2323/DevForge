@@ -1,84 +1,41 @@
 <template>
-  <div class="flex flex-col h-full bg-[#1a1a2e]">
-    <!-- Header -->
-    <div class="flex items-center justify-between px-4 py-2.5 border-b border-white/10 shrink-0">
-      <div class="flex items-center gap-1 bg-white/5 rounded-lg p-0.5">
-        <button
-          @click="$emit('update:activeTab', 'app')"
-          class="px-3 py-1 text-xs font-medium rounded-md transition-colors"
-          :class="activeTab === 'app' ? 'bg-white/10 text-emerald-400' : 'text-stone-500 hover:text-stone-300'"
-        >应用</button>
-        <button
-          @click="$emit('update:activeTab', 'control')"
-          class="px-3 py-1 text-xs font-medium rounded-md transition-colors"
-          :class="activeTab === 'control' ? 'bg-white/10 text-cyan-400' : 'text-stone-500 hover:text-stone-300'"
-        >控制</button>
-        <button
-          @click="$emit('update:activeTab', 'shell')"
-          class="px-3 py-1 text-xs font-medium rounded-md transition-colors"
-          :class="activeTab === 'shell' ? 'bg-white/10 text-purple-400' : 'text-stone-500 hover:text-stone-300'"
-        >Shell</button>
+  <div class="relative flex flex-col h-full bg-sunken">
+    <!-- 工具栏：应用 / 控制 / Shell，日志与终端切换，以及复制、自动滚动、清空 -->
+    <div class="log-toolbar flex items-center justify-between gap-3 h-11 pl-1 pr-2 border-b border-line shrink-0 bg-panel">
+      <div class="log-tabs flex items-center shrink-0">
+        <button v-for="t in TABS" :key="t.key" type="button" class="log-tab" :class="{ 'is-active': activeTab === t.key }"
+          :data-testid="'log-tab-' + t.key" @click="$emit('update:activeTab', t.key)">{{ t.label }}</button>
       </div>
-      <!-- Log / Terminal sub-toggle for app and control -->
-      <div v-if="activeTab === 'app' || activeTab === 'control'" class="flex items-center gap-0.5 bg-white/5 rounded-md p-0.5">
-        <button
-          @click="subMode = 'log'"
-          class="px-2 py-0.5 text-[10px] font-medium rounded transition-colors"
-          :class="subMode === 'log' ? 'bg-white/10 text-stone-200' : 'text-stone-500 hover:text-stone-300'"
-        ><i class="ph ph-scroll text-xs mr-0.5"></i>日志</button>
-        <button
-          @click="subMode = 'terminal'"
-          class="px-2 py-0.5 text-[10px] font-medium rounded transition-colors"
-          :class="subMode === 'terminal' ? 'bg-white/10 text-stone-200' : 'text-stone-500 hover:text-stone-300'"
-        ><i class="ph ph-terminal text-xs mr-0.5"></i>终端</button>
-      </div>
-      <div class="flex items-center gap-1">
+      <div class="log-tools flex items-center gap-1 shrink-0">
+        <!-- 应用、控制台：在“日志”和容器内的“终端”之间切换 -->
+        <div v-if="activeTab !== 'shell'" class="inline-flex items-center p-0.5 border border-line rounded mr-1">
+          <button type="button" class="log-seg" :class="{ 'is-active': subMode === 'log' }" @click="subMode = 'log'"
+            title="实时日志"><i class="ph ph-scroll"></i>日志</button>
+          <button type="button" class="log-seg" :class="{ 'is-active': subMode === 'terminal' }" @click="subMode = 'terminal'"
+            title="在容器里打开终端"><i class="ph ph-terminal"></i>终端</button>
+        </div>
         <template v-if="!showTerminal">
-          <span class="text-[10px] px-1.5 py-0.5 bg-white/10 text-stone-500 rounded font-mono">{{ currentLines.length }}</span>
-          <button
-            @click="copyLogs"
-            class="w-7 h-7 flex items-center justify-center rounded transition-colors"
-            :class="copied ? 'text-emerald-400 bg-emerald-400/10' : 'text-stone-500 hover:text-stone-300'"
-            :title="copied ? '已复制' : '复制日志'"
-          >
-            <i :class="copied ? 'ph ph-check' : 'ph ph-copy'" class="text-sm"></i>
+          <span class="mono text-fg-3 mr-1.5 tabular-nums">{{ currentLines.length }} 行</span>
+          <button type="button" @click="copyLogs" class="icon-btn icon-btn-sm" :class="copied ? 'text-ok' : ''" :title="copied ? '已复制' : '复制日志'">
+            <i :class="copied ? 'ph ph-check' : 'ph ph-copy'"></i>
           </button>
-          <button
-            v-if="activeTab === 'app'"
-            @click="showFixConfirm = true"
-            class="w-7 h-7 flex items-center justify-center text-amber-500 hover:text-amber-400 hover:bg-amber-400/10 rounded transition-colors disabled:opacity-30"
-            title="一键修Bug"
-            :disabled="!currentLines.length"
-          >
-            <i class="ph ph-wrench text-sm"></i>
+          <button v-if="activeTab === 'app'" type="button" @click="showFixConfirm = true" class="icon-btn icon-btn-sm text-warn"
+            title="一键修Bug：把最近的应用日志交给 AI 分析" :disabled="!currentLines.length" data-testid="log-fix-bug">
+            <i class="ph ph-wrench"></i>
           </button>
-          <button
-            @click="autoScroll = !autoScroll"
-            class="w-7 h-7 flex items-center justify-center rounded transition-colors"
-            :class="autoScroll ? 'text-emerald-400 bg-emerald-400/10' : 'text-stone-500 hover:text-stone-300'"
-            title="自动滚动"
-          >
-            <i class="ph ph-arrow-line-down text-sm"></i>
+          <button type="button" @click="autoScroll = !autoScroll" class="icon-btn icon-btn-sm" :class="autoScroll ? 'icon-btn-active text-accent' : ''"
+            :title="autoScroll ? (paused ? '自动滚动：已暂停（你正在看上面的日志，翻回底部后继续跟随）' : '自动滚动：开（点击关闭）') : '自动滚动：关（点击打开）'"
+            data-testid="log-autoscroll" :data-state="autoScroll ? (paused ? 'paused' : 'on') : 'off'">
+            <i class="ph ph-arrow-line-down"></i>
           </button>
-          <button
-            @click="$emit('clear')"
-            class="w-7 h-7 flex items-center justify-center text-stone-500 hover:text-stone-300 rounded transition-colors"
-            title="清空"
-          >
-            <i class="ph ph-trash text-sm"></i>
+          <button type="button" @click="$emit('clear')" class="icon-btn icon-btn-sm" title="清空当前显示的日志">
+            <i class="ph ph-trash"></i>
           </button>
         </template>
-        <button
-          @click="$emit('close')"
-          class="w-7 h-7 flex items-center justify-center text-stone-500 hover:text-stone-300 rounded transition-colors"
-          title="关闭"
-        >
-          <i class="ph ph-x text-sm"></i>
-        </button>
       </div>
     </div>
 
-    <!-- Terminal View -->
+    <!-- 容器内的终端 -->
     <TerminalPanel
       v-if="showTerminal && activeTab === 'app'"
       termType="app"
@@ -92,38 +49,28 @@
       class="flex-1 min-h-0"
     />
 
-    <!-- Log Content -->
-    <div v-if="!showTerminal" ref="logContainer" class="flex-1 overflow-y-auto overflow-x-hidden p-3 font-mono text-xs leading-5 select-text">
-      <div v-if="!currentLines.length" class="flex items-center justify-center h-full text-stone-600">
-        <span>暂无日志</span>
+    <!-- 日志内容 -->
+    <div v-if="!showTerminal" ref="logContainer" class="flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 font-mono text-xs leading-5 select-text" data-testid="log-view" @scroll.passive="onScroll">
+      <div v-if="!currentLines.length" class="empty h-full">
+        <i class="ph ph-scroll"></i>
+        <p>暂无日志</p>
       </div>
-      <div v-for="(line, i) in currentLines" :key="i" class="whitespace-pre-wrap break-all" :class="lineClass(line)">{{ line }}</div>
+      <div v-for="(line, i) in currentLines" :key="currentBase + i" class="whitespace-pre-wrap break-all" :class="lineClass(line)">{{ line }}</div>
     </div>
 
-    <!-- 修Bug确认弹窗 -->
-    <div v-if="showFixConfirm" class="absolute inset-0 z-50 flex items-center justify-center bg-black/50" @click.self="showFixConfirm = false">
-      <div class="bg-[#1e1e3a] border border-white/10 rounded-2xl p-6 mx-4 max-w-sm w-full shadow-2xl">
-        <div class="flex items-center gap-3 mb-4">
-          <div class="w-10 h-10 rounded-full bg-amber-500/10 flex items-center justify-center">
-            <i class="ph ph-wrench text-xl text-amber-400"></i>
-          </div>
-          <div>
-            <h3 class="text-white font-medium text-sm">一键修Bug</h3>
-            <p class="text-stone-400 text-xs mt-0.5">将应用错误日志发送给 AI 修复</p>
-          </div>
+    <!-- 一键修Bug 的确认 -->
+    <div v-if="showFixConfirm" class="absolute inset-0 z-40 flex items-center justify-center bg-black/60 p-4" @click.self="showFixConfirm = false">
+      <div class="modal w-full max-w-sm animate-fade-in-up" data-testid="log-fix-confirm">
+        <div class="px-5 pt-5 pb-4">
+          <h4 class="text-[15px] font-semibold text-fg flex items-center gap-2.5">
+            <span class="inline-flex items-center justify-center w-8 h-8 rounded-md bg-amber-50 text-warn shrink-0"><i class="ph ph-wrench text-lg"></i></span>
+            一键修Bug
+          </h4>
+          <p class="text-[13px] text-fg-2 mt-3 leading-5">会新建一个对话，把当前的应用日志（最近 {{ Math.min(currentLines.length, 100) }} 行）发给 DevForge，请它分析并修复问题。</p>
         </div>
-        <p class="text-stone-300 text-xs mb-5 leading-relaxed">
-          将创建一个新对话，并将当前的应用日志（最近 {{ Math.min(currentLines.length, 100) }} 行）发送给 AI 自动分析并修复问题。
-        </p>
-        <div class="flex gap-3">
-          <button
-            @click="showFixConfirm = false"
-            class="flex-1 px-4 py-2 text-xs font-medium text-stone-400 bg-white/5 hover:bg-white/10 rounded-xl transition-colors"
-          >取消</button>
-          <button
-            @click="confirmFix"
-            class="flex-1 px-4 py-2 text-xs font-medium text-white bg-amber-600 hover:bg-amber-500 rounded-xl transition-colors"
-          >确认修复</button>
+        <div class="grid grid-cols-2 border-t border-line">
+          <button type="button" @click="showFixConfirm = false" class="btn btn-ghost rounded-none h-12">取消</button>
+          <button type="button" @click="confirmFix" class="btn btn-primary rounded-none h-12 border-l border-line">交给 AI 修复</button>
         </div>
       </div>
     </div>
@@ -138,10 +85,20 @@ const props = defineProps({
   appLines: { type: Array, default: () => [] },
   controlLines: { type: Array, default: () => [] },
   shellLines: { type: Array, default: () => [] },
+  // 每个列表前面已经被裁掉的行数：日志超过上限后从开头丢弃，用它保证行的标识稳定（只增删变化的行，不重绘整个列表）
+  appBase: { type: Number, default: 0 },
+  controlBase: { type: Number, default: 0 },
+  shellBase: { type: Number, default: 0 },
   activeTab: { type: String, default: 'app' }
 })
 
 const emit = defineEmits(['close', 'clear', 'update:activeTab', 'fix-bug'])
+
+const TABS = [
+  { key: 'app', label: '应用' },
+  { key: 'control', label: '控制台' },
+  { key: 'shell', label: 'Shell 调试' }
+]
 
 const logContainer = ref(null)
 const autoScroll = ref(true)
@@ -158,15 +115,20 @@ const currentLines = computed(() => {
   if (props.activeTab === 'shell') return props.shellLines
   return props.controlLines
 })
+const currentBase = computed(() => {
+  if (props.activeTab === 'app') return props.appBase
+  if (props.activeTab === 'shell') return props.shellBase
+  return props.controlBase
+})
 
 function lineClass(line) {
-  if (/error|Error|ERR!|FATAL/i.test(line)) return 'text-red-400'
-  if (/warn|Warning|WARN/i.test(line)) return 'text-yellow-400'
-  if (/\[Vite\]|vite/i.test(line)) return 'text-cyan-400'
-  if (/\[启动\]|\[初始化\]|\[配置\]|\[检查\]/.test(line)) return 'text-emerald-400'
-  if (/={10,}/.test(line)) return 'text-brand-400 font-bold'
-  if (/^\s*at\s/.test(line)) return 'text-stone-600'
-  return 'text-stone-300'
+  if (/error|Error|ERR!|FATAL/i.test(line)) return 'text-err'
+  if (/warn|Warning|WARN/i.test(line)) return 'text-warn'
+  if (/\[Vite\]|vite/i.test(line)) return 'text-info'
+  if (/\[启动\]|\[初始化\]|\[配置\]|\[检查\]/.test(line)) return 'text-ok'
+  if (/={10,}/.test(line)) return 'text-accent font-bold'
+  if (/^\s*at\s/.test(line)) return 'text-fg-3'
+  return 'text-fg-2'
 }
 
 function copyLogs() {
@@ -184,16 +146,68 @@ function confirmFix() {
   emit('fix-bug', { logType: '后端', logContent })
 }
 
-function scrollToBottom() {
-  if (!autoScroll.value || !logContainer.value) return
-  logContainer.value.scrollTop = logContainer.value.scrollHeight
+// 自动滚动：开关打开时跟随最新一行；用户往上翻看旧日志时暂停跟随（不把页面拽回底部），翻回底部后自动继续
+const paused = ref(false)
+function isNearBottom() {
+  const el = logContainer.value
+  if (!el) return true
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 24
 }
+function scrollToBottom() {
+  const el = logContainer.value
+  if (!el || !autoScroll.value || paused.value) return
+  el.scrollTop = el.scrollHeight
+}
+function onScroll() {
+  const near = isNearBottom()
+  if (paused.value && near) paused.value = false        // 翻回底部：继续跟随
+  else if (!paused.value && !near && autoScroll.value) paused.value = true
+}
+watch(autoScroll, (on) => {
+  if (on) { paused.value = false; nextTick(scrollToBottom) }
+})
 
 watch(() => currentLines.value.length, () => {
   nextTick(scrollToBottom)
 })
 
 watch(() => props.activeTab, () => {
-  nextTick(scrollToBottom)
+  nextTick(() => { if (logContainer.value) logContainer.value.scrollTop = logContainer.value.scrollHeight })
 })
 </script>
+
+<style scoped>
+/* 窄屏：标签页一行放不下，日志/终端切换和工具按钮换到第二行 */
+@media (max-width: 639px) {
+  .log-toolbar { flex-wrap: wrap; height: auto; row-gap: 0; padding-bottom: 4px; }
+  .log-tabs { height: 40px; }
+  .log-tools { height: 40px; }
+}
+.log-tab {
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.log-tab:hover { color: var(--text-primary); }
+.log-tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
+.log-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.12s, background-color 0.12s;
+}
+.log-seg > i { font-size: 13px; }
+.log-seg:hover { color: var(--text-primary); }
+.log-seg.is-active { color: var(--accent); background: var(--accent-soft); }
+</style>

@@ -17,11 +17,11 @@
         <!-- Status icon -->
         <span class="mt-0.5 shrink-0">
           <i v-if="req.status === 'pending'" class="ph ph-circle-dashed text-amber-400"></i>
-          <i v-else-if="req.status === 'ready'" class="ph-fill ph-circle text-brand-500"></i>
-          <i v-else-if="req.status === 'confirmed'" class="ph-fill ph-check-circle text-blue-500"></i>
-          <i v-else-if="req.status === 'sent'" class="ph-fill ph-paper-plane-tilt text-brand-500"></i>
-          <i v-else-if="req.status === 'completed'" class="ph-fill ph-check-circle text-emerald-500"></i>
-          <i v-else-if="req.status === 'rejected'" class="ph-fill ph-x-circle text-ink-300"></i>
+          <i v-else-if="req.status === 'ready'" class="ph ph-circle text-brand-500"></i>
+          <i v-else-if="req.status === 'confirmed'" class="ph ph-check-circle text-blue-500"></i>
+          <i v-else-if="req.status === 'sent'" class="ph ph-paper-plane-tilt text-brand-500"></i>
+          <i v-else-if="req.status === 'completed'" class="ph ph-check-circle text-emerald-500"></i>
+          <i v-else-if="req.status === 'rejected'" class="ph ph-x-circle text-ink-300"></i>
         </span>
 
         <!-- Content -->
@@ -49,7 +49,7 @@
       <div v-if="req.status === 'ready'" class="flex items-center gap-1.5 pl-6">
         <button
           @click="$emit('confirm', req)"
-          class="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-white bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors"
+          class="flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-accent-fg bg-brand-600 hover:bg-brand-700 rounded-lg transition-colors"
         >
           <i class="ph ph-play text-sm"></i>
           执行

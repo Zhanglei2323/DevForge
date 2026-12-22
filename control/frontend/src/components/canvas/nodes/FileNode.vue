@@ -3,7 +3,7 @@
     :href="content?.url"
     target="_blank"
     rel="noopener"
-    class="flex items-center gap-3 bg-white rounded-lg shadow-sm border border-stone-200 p-3 hover:bg-stone-50 transition-colors cursor-pointer no-underline"
+    class="flex items-center gap-3 bg-paper rounded-lg shadow-sm border border-stone-200 p-3 hover:bg-stone-50 transition-colors cursor-pointer no-underline"
     @click.stop
   >
     <div class="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" :class="iconBgClass">

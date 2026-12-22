@@ -1,22 +1,19 @@
 <template>
   <div>
     <div class="mb-4">
-      <h3 class="font-medium text-ink-900">UI 风格</h3>
-      <p class="text-xs text-ink-500 mt-0.5">生成页面时的默认设计风格，用户在对话中指定风格时会覆盖此设置</p>
+      <h3 class="text-base font-semibold text-fg">UI 风格</h3>
+      <p class="text-xs text-fg-3 mt-1 leading-5">生成页面时的默认设计风格；在对话里用 @@ 指定风格，或直接描述想要的样式时，以对话里的为准</p>
     </div>
-    <textarea v-model="uiStyle" rows="4"
-      class="w-full px-3 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 resize-none transition-colors leading-relaxed"
+    <textarea v-model="uiStyle" rows="6"
+      class="input resize-none leading-relaxed"
       placeholder="描述你期望的 UI 风格..."></textarea>
-    <div class="flex items-center gap-2 mt-2">
-      <button @click="saveUiStyle" :disabled="uiStyleSaving"
-        class="text-xs font-medium px-4 py-1.5 bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:opacity-40 transition-colors">
+    <div class="flex items-center gap-2 mt-3">
+      <button type="button" @click="saveUiStyle" :disabled="uiStyleSaving" class="btn btn-primary min-w-[5rem]">
+        <i v-if="uiStyleSaving" class="ph ph-circle-notch animate-spin"></i>
         {{ uiStyleSaving ? '保存中...' : '保存' }}
       </button>
-      <button @click="resetUiStyle"
-        class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-500 hover:bg-stone-50 transition-colors">
-        恢复默认
-      </button>
-      <span v-if="uiStyleMessage" class="text-xs font-medium text-emerald-600 ml-1">{{ uiStyleMessage }}</span>
+      <button type="button" @click="resetUiStyle" class="btn">恢复默认</button>
+      <span v-if="uiStyleMessage" class="text-xs font-medium text-ok inline-flex items-center gap-1"><i class="ph ph-check-circle"></i>{{ uiStyleMessage }}</span>
     </div>
   </div>
 </template>

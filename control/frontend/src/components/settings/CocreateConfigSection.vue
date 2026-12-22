@@ -1,52 +1,47 @@
 <template>
   <div>
     <div class="mb-4">
-      <h3 class="font-medium text-ink-900">智创分析 AI</h3>
-      <p class="text-xs text-ink-500 mt-0.5">智创会议中用于分析转录文本、提取需求的 AI 模型（OpenAI 兼容接口）</p>
+      <h3 class="text-base font-semibold text-fg">智创分析 AI</h3>
+      <p class="text-xs text-fg-3 mt-1 leading-5">智创会议中用于分析转录文本、提取需求的 AI 模型（OpenAI 兼容接口）</p>
     </div>
     <div class="space-y-3">
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">API Key</label>
+        <label class="label mb-1.5" for="cocreate-api-key">API Key</label>
         <div class="relative">
           <input
+            id="cocreate-api-key"
             :type="showCocreateKey ? 'text' : 'password'"
             v-model="cocreateConfig.apiKey"
             placeholder="sk-..."
-            class="w-full px-3 py-2 pr-9 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
-          <button @click="showCocreateKey = !showCocreateKey"
-            class="absolute right-2 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center text-ink-400 hover:text-ink-700 transition-colors">
-            <i :class="showCocreateKey ? 'ph ph-eye-slash' : 'ph ph-eye'" class="text-sm"></i>
+            autocomplete="off" spellcheck="false"
+            class="input mono pr-9" />
+          <button type="button" @click="showCocreateKey = !showCocreateKey" title="显示或隐藏"
+            class="icon-btn icon-btn-sm absolute right-1 top-1/2 -translate-y-1/2">
+            <i :class="showCocreateKey ? 'ph ph-eye-slash' : 'ph ph-eye'"></i>
           </button>
         </div>
-        <p v-if="cocreateConfigHasKey && !cocreateConfigKeyChanged" class="text-[11px] text-emerald-600 mt-1">
-          <i class="ph-fill ph-check-circle mr-0.5"></i>已配置（留空保持不变）
+        <p v-if="cocreateConfigHasKey && !cocreateConfigKeyChanged" class="text-[11px] text-ok mt-1.5 flex items-start gap-1">
+          <i class="ph ph-check-circle mt-px shrink-0"></i>已配置（留空保持不变）
         </p>
       </div>
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">Model</label>
-        <input v-model="cocreateConfig.model"
-          placeholder="gpt-4o"
-          class="w-full px-3 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
+        <label class="label mb-1.5" for="cocreate-model">Model</label>
+        <input id="cocreate-model" v-model="cocreateConfig.model" placeholder="gpt-4o" spellcheck="false" class="input mono" />
       </div>
       <div>
-        <label class="text-xs font-medium text-ink-700 mb-1 block">Base URL</label>
-        <input v-model="cocreateConfig.baseUrl"
-          placeholder="https://api.openai.com/v1"
-          class="w-full px-3 py-2 text-sm bg-paper border border-stone-200 rounded-lg outline-none focus:border-brand-300 transition-colors font-mono" />
+        <label class="label mb-1.5" for="cocreate-base-url">Base URL</label>
+        <input id="cocreate-base-url" v-model="cocreateConfig.baseUrl" placeholder="https://api.openai.com/v1" spellcheck="false" class="input mono" />
       </div>
-      <div class="flex items-center gap-2">
-        <button @click="saveCocreateConfig" :disabled="cocreateConfigSaving"
-          class="text-xs font-medium px-4 py-1.5 bg-brand-500 text-white rounded-full hover:bg-brand-600 disabled:opacity-40 transition-colors">
+      <div class="flex items-center gap-2 pt-1">
+        <button type="button" @click="saveCocreateConfig" :disabled="cocreateConfigSaving" class="btn btn-primary min-w-[5rem]">
+          <i v-if="cocreateConfigSaving" class="ph ph-circle-notch animate-spin"></i>
           {{ cocreateConfigSaving ? '保存中...' : '保存' }}
         </button>
-        <button v-if="cocreateConfigHasKey" @click="clearCocreateConfig"
-          class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-500 hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors">
-          清除配置
-        </button>
+        <button v-if="cocreateConfigHasKey" type="button" @click="clearCocreateConfig" class="btn btn-danger">清除配置</button>
       </div>
-      <div v-if="cocreateConfigMessage" class="p-3 rounded-lg text-xs font-medium"
-        :class="cocreateConfigError ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
-        {{ cocreateConfigMessage }}
+      <div v-if="cocreateConfigMessage" class="notice" :class="cocreateConfigError ? 'notice-err' : 'notice-ok'">
+        <i :class="cocreateConfigError ? 'ph ph-warning-circle' : 'ph ph-check-circle'"></i>
+        <span>{{ cocreateConfigMessage }}</span>
       </div>
     </div>
   </div>

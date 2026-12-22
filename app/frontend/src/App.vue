@@ -83,18 +83,33 @@ import { useRoute } from 'vue-router'
 const route = useRoute()
 
 // 动态 PWA Manifest：根据路由切换 manifest，使每个页面可以有独立的 PWA 图标和名称
+let manifestSeq = 0
 function updateManifest(routePath) {
   const link = document.getElementById('pwa-manifest')
   if (link) {
     link.href = `/api/pwa/manifest.json?route=${encodeURIComponent(routePath)}`
   }
-  // 同步更新 apple-touch-icon
+  // 同步更新 apple-touch-icon。
+  // 页面刚打开、连续切换页面时，会有几次清单请求同时在路上，应答的先后顺序没有保证：
+  // 早先那一次（比如路由初始化前的根路径）的应答如果后到，会把应用自己的图标和主题色又覆盖成默认的。
+  // 所以只采用最后一次请求的结果，之前的应答直接丢弃
+  const seq = ++manifestSeq
   fetch(`/api/pwa/manifest.json?route=${encodeURIComponent(routePath)}`)
     .then(r => r.json())
     .then(manifest => {
+      if (seq !== manifestSeq) return
+      const icon = manifest.icons?.[0]?.src || ''
+      // 应用自己上传的图标在 /pwa-icons/ 下；下面这几个是 DevForge 的默认品牌图标
+      const own = !!icon && !/^\/pwa-(192x192|512x512|maskable-512x512)\.png$/.test(icon)
       const appleIcon = document.querySelector('link[rel="apple-touch-icon"]')
-      if (appleIcon && manifest.icons?.[0]?.src) {
-        appleIcon.href = manifest.icons[0].src
+      if (appleIcon) {
+        appleIcon.href = own ? icon : '/apple-touch-icon.png'
+      }
+      // 应用自己设置了图标时，标签页上的 favicon 也用它的；没有设置时用 DevForge 的默认图标
+      const favicon = document.querySelector('link[rel="icon"][data-default]')
+      if (favicon) {
+        favicon.type = own ? (/\.svg(\?|$)/i.test(icon) ? 'image/svg+xml' : 'image/png') : 'image/svg+xml'
+        favicon.href = own ? icon : (import.meta.env.DEV ? '/favicon-dev.svg' : '/favicon-prod.svg')
       }
       const themeColor = document.querySelector('meta[name="theme-color"]')
       if (themeColor && manifest.theme_color) {

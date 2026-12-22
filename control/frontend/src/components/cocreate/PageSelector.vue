@@ -5,7 +5,7 @@
         <div class="w-16 h-16 bg-brand-100 rounded-full flex items-center justify-center mx-auto mb-4">
           <i class="ph ph-users-three text-3xl text-brand-500"></i>
         </div>
-        <h2 class="font-serif text-xl font-semibold text-ink-900 mb-2">智创会议</h2>
+        <h2 class="text-xl font-semibold text-ink-900 mb-2">智创会议</h2>
         <p class="text-sm text-ink-500">选择一个页面开始新会议，或继续未完成的会议</p>
       </div>
 
@@ -28,7 +28,7 @@
               class="w-full flex items-center gap-4 p-4 bg-brand-50 border border-brand-200 rounded-xl hover:border-brand-400 hover:shadow-md transition-all text-left"
             >
               <div class="w-10 h-10 rounded-xl bg-brand-100 flex items-center justify-center shrink-0">
-                <i class="ph-fill ph-users-three text-brand-600 text-lg"></i>
+                <i class="ph ph-users-three text-brand-600 text-lg"></i>
               </div>
               <div class="flex-1 min-w-0">
                 <h4 class="font-medium text-ink-900 truncate">{{ sess._pageTitle || '未知页面' }}</h4>

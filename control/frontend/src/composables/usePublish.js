@@ -257,10 +257,10 @@ export const PUBLISH_TONE = {
 
 /** 状态图标 */
 export const PUBLISH_ICON = {
-  building: 'ph-duotone ph-circle-notch animate-spin',
-  success: 'ph-fill ph-check-circle',
-  degraded: 'ph-fill ph-warning',
-  failed: 'ph-fill ph-x-circle',
+  building: 'ph ph-circle-notch animate-spin',
+  success: 'ph ph-check-circle',
+  degraded: 'ph ph-warning',
+  failed: 'ph ph-x-circle',
   timeout: 'ph ph-question',
   unknown: 'ph ph-question'
 }

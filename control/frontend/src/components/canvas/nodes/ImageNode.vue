@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full h-full bg-white rounded-lg shadow-sm border border-stone-200 overflow-hidden relative">
+  <div class="w-full h-full bg-paper rounded-lg shadow-sm border border-stone-200 overflow-hidden relative">
     <img
       :src="content?.src"
       :alt="content?.originalName || '图片'"

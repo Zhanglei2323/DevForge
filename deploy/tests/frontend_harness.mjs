@@ -41,6 +41,10 @@ const { JSDOM, VirtualConsole } = createRequire(process.env.SS_TEST_DEPS || '/te
  *   opts.messages       对话消息接口返回的消息列表（默认是一问一答的示例）
  *   opts.reply(ctx)     自定义应答：ctx = { path, method, body, state }，返回 { status, body } 表示接管这个请求，
  *                       返回其他值则走默认应答。state.authenticated 是当前的登录状态。
+ *   opts.viewport       窗口大小 { width, height }（TASK-06：界面按窗口宽度决定显示哪些区域；jsdom 默认 1024×768）
+ *   opts.storage        启动前写进 localStorage 的键值
+ *   opts.matchMedia     window.matchMedia 的替身：(query) => 是否命中。jsdom 没有 matchMedia，也不套用样式表里的媒体查询，
+ *                       这里只用来让界面走上窄屏（或宽屏）的那条逻辑
  */
 export async function launch(opts = {}) {
   const json = (body, status = 200) => ({ status, body: JSON.stringify(body) });
@@ -93,6 +97,21 @@ export async function launch(opts = {}) {
     close() { this.readyState = 3; }
   };
   w.localStorage.setItem('activeConvId', CONV);
+  for (const [k, v] of Object.entries(opts.storage || {})) w.localStorage.setItem(k, v);
+  if (opts.viewport) {
+    Object.defineProperty(w, 'innerWidth', { value: opts.viewport.width, configurable: true, writable: true });
+    Object.defineProperty(w, 'innerHeight', { value: opts.viewport.height, configurable: true, writable: true });
+  }
+  if (opts.matchMedia) {
+    w.matchMedia = (query) => {
+      const listeners = new Set();
+      return {
+        matches: !!opts.matchMedia(query), media: query,
+        addEventListener: (_, fn) => listeners.add(fn), removeEventListener: (_, fn) => listeners.delete(fn),
+        addListener() {}, removeListener() {}, dispatchEvent() { return false; }
+      };
+    };
+  }
 
   const context = dom.getInternalVMContext();
   const entry = readdirSync(DIST + '/assets').find(f => /^index-.*\.js$/.test(f));

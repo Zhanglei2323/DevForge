@@ -155,7 +155,8 @@ python3 -I -B deploy/tests/security_test.py --label Nginx --control http://127.0
 四个脚本都以退出码表示失败数；`security_test.py --json <文件>`、`chat_stream_test.py --json <文件>`、`skill_chat_test.py --json <文件>` 另存结果。
 `markdown_xss_test.sh` 首次运行会把测试专用的 jsdom 装到 `deploy/.run/test-deps/`（不进入项目依赖和镜像）。
 它依次执行这些脚本：渲染模块、构建产物的登录与设置流程、前端行为（长会话渲染开销、回看历史时的滚动位置、断线重连、执行日志按需加载、图标上传失败提示、收尾阶段中断时的提示），
-以及 TASK-05 新增的模型配置与任务中心、版本与发布、可视化编辑、会话管理与项目（共 8 个，见「TASK-05」一节）。
+TASK-05 新增的模型配置与任务中心、版本与发布、可视化编辑、会话管理与项目，以及 TASK-06 新增的品牌与登录、全局布局、对话工作区、
+新增页面、主题变量、内嵌页面的沙箱（`frontend_brand_ui_test.mjs`）—— 共 9 个，另加可视化编辑消息协议的纯 node 单测（见「TASK-05」「TASK-06」两节）。
 这些脚本在 jsdom 里启动构建出的前端，能证明界面操作走通了、发出了什么请求、渲染出什么 DOM，但不是浏览器测试，页面观感仍需人工确认。
 
 ## 稳定性回归测试（TASK-04C）
@@ -245,6 +246,50 @@ docker run --rm --network none --entrypoint sh self-system-control:latest \
 部署之后核对运行中的容器时，前端产物的清单换成本次镜像的：
 `DIST_SUMS=deploy/.run/dist-sums-task05.txt bash deploy/tests/deploy_verify.sh`（清单按上一节的命令从 `self-system-control:latest` 重新生成）。
 `selfsystem_test.py` 里关于应用访问的两项按 TASK-05 的新行为判定（不登录能打开页面、控制台账号不能登录应用、访问密码闸门已接入）。
+
+## TASK-06（界面、品牌与交互）
+
+控制台整体换成 DevForge 品牌与 Forge Dark 深色主题：登录页、顶栏（品牌、项目切换、DEV / PROD 入口、用户菜单）、可折叠的左侧导航
+（项目、开发对话、任务中心、文件管理、终端与日志、发布与版本；低频的智创、画板收在“更多工具”里）、右侧按需展开的会话上下文。
+文件管理、终端与日志原来是“应用”页里的区块，发布与版本原来在设置弹窗里；现在各自是独立页面（`/files`、`/terminal`、`/release`）。
+应用端只改了默认品牌：默认标题 `DevForge · DEV` / `DevForge · PROD`、默认 favicon（右下角小圆点区分环境）、默认 PWA 图标与清单默认值；
+应用自己设置的标题、图标、主题色优先。访问方式、端口、鉴权与 TASK-05 相同。
+
+### 已有实例升级到 TASK-06 时的两个额外步骤
+
+1. **同步应用端文件。** 与 TASK-05 相同，应用代码在数据卷里，镜像升级不会覆盖它。TASK-06 改了应用端的 11 个文件，要复制进卷
+   （卷根对应仓库的 `app/`，应用容器里挂在 `/app`）：`frontend/index.html`、`frontend/src/App.vue`、`frontend/src/main.js`、`server/routes/pwa.js`
+   和 `frontend/public/` 下的 `favicon.svg`、`favicon-dev.svg`、`favicon-prod.svg`、`apple-touch-icon.png`、`pwa-192x192.png`、`pwa-512x512.png`、
+   `pwa-maskable-512x512.png`。其中 `App.vue`、`main.js`、`pwa.js` 是整文件替换（同步前先确认卷里的这三个文件与上一个检查点一致），
+   文件属主保持 `1001:1001`，同步完在应用仓库里提交一次（不推送）。全新安装不需要处理。
+2. **更新 Nginx 站点配置（经 Nginx 访问时必须做）。** 控制台会核对请求的来源（KNOWN-ISSUES 第 10 项），浏览器的实时连接握手只带 `Origin`，
+   要与“控制台自己的主机名和端口”比较。Nginx 转给控制台的 `Host` 不带端口，所以模板里控制台的 `location /` 新增了
+   `proxy_set_header X-Forwarded-Host $http_host;`（原始主机名和端口）。服务器上已安装的站点配置要重新渲染并安装一次才会生效：
+
+   ```bash
+   bash deploy/04-nginx-enable.sh --check          # 预检（不需要 root）
+   sudo bash deploy/04-nginx-enable.sh             # 渲染模板 → 安装 → nginx -t → reload
+   ```
+
+   更新之前经 Nginx（非标准端口）访问时，控制台页面能打开，但实时连接连不上（没有流式输出、终端和实时状态）；这时可以先用 Docker 直连端口。
+   使用自己写的反向代理（宝塔等）时，同样要在控制台的 location 里加上这一行。
+
+### 浏览器检查与界面测试
+
+| 命令 | 验证内容 |
+|---|---|
+| `bash deploy/tests/browser/run.sh <输出目录名> [宽] [高] [--pages …] [--fixtures]` | 真实浏览器里的截图与布局检查（一次性容器里的 Chromium；见 `deploy/tests/browser/README.md`）。`--fixtures` 时接口和实时连接用模拟数据，不改真实数据。每张截图后检查：图标名是否存在、只有图标的按钮是否画出了图标、抽屉式的导航和会话列表有没有打开它们的按钮 |
+| `bash deploy/tests/browser/matrix.sh <标签>` | 整套截图矩阵：真实数据 1440 / 1280 / 1920 / 700 / 390 五档宽度，模拟数据 1440 / 1280 / 1920 / 820 / 390 五档宽度，滚动跟随，长对话耗时（约 20 分钟） |
+| `SHOT_SCRIPT=brand-check.mjs bash deploy/tests/browser/run.sh <输出目录名>`（带 `SHOT_APP_DEV` / `SHOT_APP_PROD`） | 品牌检查：控制台与应用的默认标题、favicon、PWA 清单；PNG 图标与 Logo 路径逐像素比较；应用自己的图标不被覆盖 |
+| `SHOT_SCRIPT=nginx-ws-check.mjs bash deploy/tests/browser/run.sh <输出目录名> --base http://127.0.0.1:8080` | 经 Nginx 访问时真实浏览器的实时连接、靠 Cookie 的写请求是否被来源校验误拒 |
+| `python3 -I -B deploy/tests/task06_ui_real_test.py --label <名称> --json <文件>` | **正式实例 + 真实浏览器 + 真实模型**：在界面上真的做一遍登录、文件管理、终端、对话（流式输出、任务执行中切换、中断、断网重连、搜索、归档）、项目、模型连接测试、发布、可视化编辑。测试数据带标记，结束时清理并逐个核对已有数据没有变化；每跑一次会真实发布一次，并在应用仓库里留 2 个提交（可视化编辑的修改与清理，只在本地） |
+
+浏览器检查需要 Playwright 镜像（约 3.6 GB）和 `playwright-core`（第一次运行时自动装到 `deploy/.run/pw/`），都需要联网拉取一次；
+`task06_ui_real_test.py` 的写操作只在带测试标记的新建数据上进行，清理时只删“测试开始时不存在、且带标记”的记录。
+
+部署之后核对运行中的容器：`DIST_SUMS=deploy/.run/dist-sums-task06.txt bash deploy/tests/deploy_verify.sh`
+（清单按「稳定性回归测试」一节的命令从 `self-system-control:latest` 重新生成）。
+回滚点是镜像标签 `:task-05`（控制台、应用开发、应用生产三个镜像都有），见 `reports/TASK-06-UI-ACCEPTANCE.md`。
 
 ## Claude Code CLI 版本
 

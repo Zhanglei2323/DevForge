@@ -1,13 +1,13 @@
 <template>
-  <div class="absolute inset-0 flex w-full h-full bg-surface">
-    <!-- Mobile Sidebar Overlay -->
-    <div v-if="showSidebar" @click="showSidebar = false"
-      class="fixed inset-0 bg-ink-900/10 backdrop-blur-[2px] z-40 sm:hidden transition-opacity duration-300"></div>
+  <div class="absolute inset-0 flex w-full h-full bg-bg">
+    <!-- 窄屏：列表抽屉的遮罩 -->
+    <div v-if="showSidebar" class="fixed inset-0 bg-black/60 z-50 md:hidden" @click="showSidebar = false"></div>
 
     <ConversationList
       :conversations="filteredConversations"
       :activeId="activeId"
       :open="showSidebar"
+      :collapsed="listCollapsed"
       :processingIds="processingList"
       :queuedIds="queuedList"
       :unreadIds="[...unreadSet]"
@@ -36,18 +36,19 @@
       @set-project="(id, projectId) => updateMeta(id, { appProjectId: projectId })"
       @open-tasks="openTasksFor"
     />
+
     <div class="flex-1 flex flex-col min-w-0 min-h-0">
       <!-- 提示条：切换模型后的恢复说明、选定的配置被停用等 -->
-      <div v-if="activeNotice" class="shrink-0 flex items-start gap-2 px-6 py-2.5 text-xs leading-relaxed bg-amber-50 border-b border-amber-100 text-amber-800">
+      <div v-if="activeNotice" class="shrink-0 flex items-start gap-2 px-4 py-2 text-xs leading-5 bg-amber-50 border-b border-amber-200 text-amber-600">
         <i class="ph ph-warning-circle text-base mt-px shrink-0"></i>
         <span>{{ activeNotice }}</span>
       </div>
+
       <ChatPanel
         :conversationId="activeId"
         :messages="messages"
         :isProcessing="isProcessing"
         :processingNote="cancelNote.id && cancelNote.id === activeId ? cancelNote.text : ''"
-        :streamingOutput="streamingOutput"
         :chatTitle="currentTitle"
         :todoContent="todoContent"
         :watchMsgIds="watchMsgIds"
@@ -56,103 +57,144 @@
         :uiStyles="uiStyles"
         :queuedMessageIds="currentQueuedMessageIds"
         :flowState="flowState"
+        :listCollapsed="listCollapsed"
+        :contextOpen="contextOpen && isWide"
+        :userLabel="userLabel"
         @send="handleSend"
         @cancel="cancelTask"
-        @toggle-sidebar="showSidebar = !showSidebar"
+        @toggle-sidebar="toggleList"
+        @toggle-context="toggleContext"
         @toggle-watch-msg="toggleWatchMsg"
         @remove-queued="removeQueuedMessage"
       >
         <template #header-actions>
-          <span v-if="activeConv && activeConv.project_name" :title="activeConv.project_name"
-            class="hidden md:inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-xs font-medium bg-stone-100 text-ink-600 border border-stone-200 max-w-[9rem]">
-            <i class="ph ph-folders text-xs shrink-0"></i><span class="truncate">{{ activeConv.project_name }}</span>
-          </span>
-          <button v-if="activeConv" @click="updateMeta(activeId, { pinned: !activeConv.pinned })" :title="activeConv.pinned ? '取消置顶' : '置顶'"
-            class="w-8 h-8 flex items-center justify-center rounded-full transition-colors hover:bg-stone-100"
-            :class="activeConv.pinned ? 'text-brand-600' : 'text-ink-400 hover:text-ink-700'">
-            <i :class="activeConv.pinned ? 'ph-fill ph-push-pin' : 'ph ph-push-pin'" class="text-base"></i>
-          </button>
-          <button v-if="activeConv" @click="archiveConv(activeId, !activeConv.archived)" :title="activeConv.archived ? '取消归档' : '归档'"
-            class="w-8 h-8 flex items-center justify-center rounded-full transition-colors text-ink-400 hover:text-ink-700 hover:bg-stone-100">
-            <i class="ph ph-archive-box text-base"></i>
-          </button>
-
           <!-- 本次任务使用的模型：发送前就能看到；点击可以为这个会话换一份配置 -->
           <div v-if="activeConv" ref="modelMenuRef" class="relative">
-            <button @click="modelMenuOpen = !modelMenuOpen" title="这个会话使用的模型配置"
-              class="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-full text-xs font-medium border transition-colors max-w-[12rem]"
-              :class="modelInfo && modelInfo.effective
-                ? 'bg-brand-50 text-brand-700 border-brand-100 hover:border-brand-300'
-                : 'bg-paper text-ink-500 border-stone-200 hover:border-stone-300'">
-              <i class="ph ph-cpu text-xs shrink-0"></i>
+            <button type="button" @click="closeMore(); modelMenuOpen = !modelMenuOpen" title="这个会话使用的模型配置" data-testid="model-chip"
+              class="model-chip" :class="modelInfo && modelInfo.effective ? 'is-set' : ''">
+              <i class="ph ph-cpu text-sm shrink-0"></i>
               <span class="truncate">{{ modelLabel }}</span>
-              <i class="ph ph-caret-down text-[10px] shrink-0"></i>
+              <i class="ph ph-caret-down text-[10px] shrink-0 text-fg-3"></i>
             </button>
-            <div v-if="modelMenuOpen" class="absolute right-0 top-9 z-40 w-72 bg-paper border border-stone-200 rounded-xl shadow-lg py-1 animate-fade-in-up">
-              <div class="px-3 pt-2 pb-1 text-[11px] font-medium text-ink-400">这个会话使用的模型配置</div>
-              <button v-for="item in modelOptions" :key="item.id" @click="chooseModel(item.id)"
-                class="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-stone-50 transition-colors">
-                <i class="mt-0.5 text-sm shrink-0" :class="modelInfo && modelInfo.selected && modelInfo.selected.id === item.id ? 'ph-fill ph-check-circle text-brand-500' : 'ph ph-circle text-ink-200'"></i>
+            <div v-if="modelMenuOpen" class="menu right-0 top-full mt-1.5 w-72">
+              <div class="menu-label">这个会话使用的模型配置</div>
+              <button v-for="item in modelOptions" :key="item.id" type="button" class="menu-item" @click="chooseModel(item.id)">
+                <i :class="modelInfo && modelInfo.selected && modelInfo.selected.id === item.id ? 'ph ph-check-circle text-accent' : 'ph ph-circle'"></i>
                 <span class="min-w-0">
-                  <span class="block text-[13px] font-medium text-ink-800 truncate">
+                  <span class="block text-[13px] font-medium text-fg truncate">
                     {{ item.name }}
-                    <span v-if="item.isDefault" class="ml-1 text-[10px] font-medium text-brand-600 bg-brand-50 border border-brand-100 rounded-full px-1.5 align-middle">默认</span>
-                    <span v-if="!item.enabled" class="ml-1 text-[10px] font-medium text-ink-400 bg-stone-100 border border-stone-200 rounded-full px-1.5 align-middle">已停用</span>
+                    <span v-if="item.isDefault" class="ml-1 text-[10px] font-medium text-accent bg-accent-tint border border-accent-soft rounded-sm px-1 align-middle">默认</span>
+                    <span v-if="!item.enabled" class="ml-1 text-[10px] font-medium text-fg-3 bg-raised border border-line rounded-sm px-1 align-middle">已停用</span>
                   </span>
-                  <span class="block text-[11px] text-ink-400 truncate">{{ item.providerLabel }} · {{ item.model }}</span>
+                  <span class="block text-[11px] text-fg-3 truncate">{{ item.providerLabel }} · {{ item.model }}</span>
                 </span>
               </button>
-              <div class="my-1 border-t border-stone-100"></div>
-              <button @click="chooseModel(null)" class="w-full flex items-start gap-2 px-3 py-2 text-left hover:bg-stone-50 transition-colors">
-                <i class="mt-0.5 text-sm shrink-0" :class="!modelInfo || !modelInfo.selected ? 'ph-fill ph-check-circle text-brand-500' : 'ph ph-circle text-ink-200'"></i>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-item" @click="chooseModel(null)">
+                <i :class="!modelInfo || !modelInfo.selected ? 'ph ph-check-circle text-accent' : 'ph ph-circle'"></i>
                 <span class="min-w-0">
-                  <span class="block text-[13px] font-medium text-ink-800">跟随默认配置</span>
-                  <span class="block text-[11px] text-ink-400">新任务使用当时的默认配置{{ modelInfo && modelInfo.default ? `（现在是「${modelInfo.default.name}」）` : '' }}</span>
+                  <span class="block text-[13px] font-medium text-fg">跟随默认配置</span>
+                  <span class="block text-[11px] text-fg-3">新任务使用当时的默认配置{{ modelInfo && modelInfo.default ? `（现在是「${modelInfo.default.name}」）` : '' }}</span>
                 </span>
               </button>
-              <div v-if="modelInfo && !modelInfo.effective" class="px-3 py-2 text-[11px] text-ink-400 leading-snug">
+              <div v-if="modelInfo && !modelInfo.effective" class="px-3 py-2 text-[11px] text-fg-3 leading-snug">
                 还没有任何模型配置，任务沿用 Claude CLI 自己的全局配置。可以在「设置 → 模型配置」里添加。
               </div>
+            </div>
+          </div>
+
+          <button v-if="activeConv" type="button" @click="closeMore(); updateMeta(activeId, { pinned: !activeConv.pinned })" :title="activeConv.pinned ? '取消置顶' : '置顶'"
+            class="icon-btn icon-btn-sm hidden sm:inline-flex" :class="{ 'icon-btn-active': activeConv.pinned }">
+            <i class="ph ph-push-pin"></i>
+          </button>
+          <button v-if="activeConv" type="button" @click="closeMore(); archiveConv(activeId, !activeConv.archived)" :title="activeConv.archived ? '取消归档' : '归档'"
+            class="icon-btn icon-btn-sm hidden sm:inline-flex">
+            <i class="ph ph-archive-box"></i>
+          </button>
+
+          <!-- 更多：重命名、移到项目、任务记录、删除 -->
+          <div v-if="activeConv" ref="moreMenuRef" class="relative">
+            <button type="button" class="icon-btn icon-btn-sm" title="更多操作" data-testid="chat-more" @click="modelMenuOpen = false; moreOpen = !moreOpen">
+              <i class="ph ph-dots-three"></i>
+            </button>
+            <div v-if="moreOpen" class="menu right-0 top-full mt-1.5 w-52" data-testid="chat-more-menu">
+              <button type="button" class="menu-item" @click="renameCurrent"><i class="ph ph-pencil-simple"></i>重命名</button>
+              <button type="button" class="menu-item" @click="moreOpen = false; toggleWatchConv(activeId)">
+                <i class="ph ph-bookmark-simple"></i>{{ watchSet.has(activeId) ? '取消待查看' : '标记为待查看' }}
+              </button>
+              <button type="button" class="menu-item" @click="moreOpen = false; openTasksFor(activeId)"><i class="ph ph-list-checks"></i>在任务中心查看</button>
+              <div class="menu-sep"></div>
+              <div class="menu-label">移到项目</div>
+              <div class="max-h-48 overflow-y-auto">
+                <button type="button" class="menu-item justify-between" @click="moreOpen = false; updateMeta(activeId, { appProjectId: null })">
+                  <span class="inline-flex items-center gap-2.5"><i class="ph ph-folder-simple"></i>不属于项目</span>
+                  <i v-if="!activeConv.app_project_id" class="ph ph-check text-accent"></i>
+                </button>
+                <button type="button" v-for="p in projects" :key="p.id" class="menu-item justify-between" @click="moreOpen = false; updateMeta(activeId, { appProjectId: p.id })">
+                  <span class="inline-flex items-center gap-2.5 truncate"><i class="ph ph-folder"></i>{{ p.name }}</span>
+                  <i v-if="activeConv.app_project_id === p.id" class="ph ph-check text-accent shrink-0"></i>
+                </button>
+              </div>
+              <div class="menu-sep"></div>
+              <button type="button" class="menu-item menu-item-danger" @click="moreOpen = false; deleteConv(activeId)"><i class="ph ph-x"></i>删除</button>
             </div>
           </div>
         </template>
       </ChatPanel>
     </div>
 
+    <!-- 右侧上下文：当前项目、模型、任务状态、引用与附件 -->
+    <ChatContext
+      v-if="contextOpen && isWide"
+      :conversation="activeConv"
+      :project="activeProject"
+      :projectApps="activeProject ? appsOf(activeProject.id) : []"
+      :messages="messages"
+      :modelLabel="modelLabel"
+      :modelNote="modelNote"
+      :status="contextStatus"
+      :queuedCount="currentQueuedMessageIds.length"
+      :devBaseUrl="appBaseUrl"
+    />
+
     <!-- 并行任务确认弹窗 -->
-    <div v-if="parallelConfirm" class="fixed inset-0 bg-ink-900/20 backdrop-blur-[2px] z-50 flex items-center justify-center p-4" @click.self="cancelParallel">
-      <div class="bg-paper rounded-3xl shadow-xl border border-stone-200 w-full max-w-sm overflow-hidden animate-fade-in-up">
-        <div class="px-6 pt-5 pb-3">
-          <div class="flex items-center gap-2 mb-3">
-            <div class="w-8 h-8 rounded-full bg-amber-50 flex items-center justify-center text-amber-500">
-              <i class="ph-duotone ph-warning text-lg"></i>
+    <Teleport to="body">
+      <Transition name="fade">
+        <div v-if="parallelConfirm" class="modal-backdrop" @click.self="cancelParallel"></div>
+      </Transition>
+      <div v-if="parallelConfirm" class="fixed inset-0 z-[101] flex items-center justify-center p-4 pointer-events-none">
+        <div class="modal w-full max-w-sm pointer-events-auto animate-fade-in-up">
+          <div class="px-5 pt-5 pb-4">
+            <div class="flex items-center gap-2.5 mb-3">
+              <span class="inline-flex items-center justify-center w-8 h-8 rounded-md bg-amber-50 text-warn shrink-0"><i class="ph ph-warning text-lg"></i></span>
+              <h4 class="text-[15px] font-semibold text-fg">并行执行确认</h4>
             </div>
-            <h4 class="font-serif font-medium text-ink-900">并行执行确认</h4>
-          </div>
-          <p class="text-sm text-ink-600 mb-3">当前有任务正在运行，确定要并行执行吗？</p>
-          <div class="space-y-1.5 mb-1">
-            <div v-for="t in runningTasks" :key="t.id"
-              class="flex items-center gap-2 text-xs bg-surface rounded-xl px-3 py-2 border border-stone-100">
-              <i class="ph-duotone ph-circle-notch animate-spin text-brand-500 shrink-0"></i>
-              <span class="text-ink-700 truncate">{{ t.title }}</span>
+            <p class="text-[13px] text-fg-2">当前有任务正在运行，确定要并行执行吗？</p>
+            <div class="mt-3 border border-line rounded-md overflow-hidden">
+              <div v-for="t in runningTasks" :key="t.id" class="flex items-center gap-2.5 px-3 h-9 text-[13px] text-fg-2 border-b border-line-0 last:border-b-0">
+                <i class="ph ph-circle-notch animate-spin text-accent shrink-0"></i>
+                <span class="truncate">{{ t.title }}</span>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="flex border-t border-stone-100">
-          <button @click="cancelParallel" class="flex-1 py-3.5 text-sm text-ink-500 hover:bg-stone-50 transition-colors font-medium">取消</button>
-          <button @click="confirmParallel" class="flex-1 py-3.5 text-sm text-brand-600 hover:bg-brand-50 transition-colors font-medium border-l border-stone-100">确认并行</button>
+          <div class="grid grid-cols-2 border-t border-line">
+            <button type="button" @click="cancelParallel" class="btn btn-ghost rounded-none h-12">取消</button>
+            <button type="button" @click="confirmParallel" class="btn rounded-none h-12 text-accent border-l border-line bg-accent-tint hover:bg-accent-soft">确认并行</button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch, provide } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import ConversationList from '../components/ConversationList.vue'
 import ChatPanel from '../components/ChatPanel.vue'
+import ChatContext from '../components/ChatContext.vue'
 import { createReconnectingSocket } from '../utils/reconnecting-socket'
+import { useWorkspace, setCurrentProject, setContextTitle } from '../composables/useWorkspace'
 
 const router = useRouter()
 const route = useRoute()
@@ -168,6 +210,9 @@ const cancelNote = ref({ id: '', text: '' })
 const FINISHING_NOTE = '正在收尾：当前步骤完成后停止'
 const clearCancelNote = (id) => { if (cancelNote.value.id && cancelNote.value.id === id) cancelNote.value = { id: '', text: '' } }
 const streamingOutput = ref('')
+// 实时输出直接“提供”给显示它的 ChatStreamBody，不作为属性一层层往下传：
+// 属性每变一次，收到它的组件（连同上面的历史消息列表）就要重新渲染一遍（F7：长对话里流式输出不卡）
+provide('chat-stream-output', streamingOutput)
 const showSidebar = ref(false)
 let socket = null
 let hasConnected = false        // 是否已经成功连过一次：重连时需要补拉断线期间的变化
@@ -186,16 +231,9 @@ const pages = ref([])
 const skills = ref([])
 // UI 风格列表（用于 @@ 触发）
 const uiStyles = ref([])
-// 项目列表（会话可以归属到项目；侧栏按项目筛选）
-const projects = ref([])
-
-async function fetchProjects() {
-  try {
-    const r = await fetch(`${API}/api/app-projects`)
-    const d = await r.json()
-    if (d.success) projects.value = d.data || []
-  } catch {}
-}
+// 项目列表（会话可以归属到项目；侧栏按项目筛选）—— 与顶栏的"当前项目"共用同一份
+const { projects, currentProjectId, appBaseUrl, appsOf, loginUser } = useWorkspace()
+const userLabel = computed(() => loginUser.value || '我')
 
 async function fetchPages() {
   try {
@@ -219,6 +257,27 @@ async function fetchUiStyles() {
     const d = await r.json()
     if (d.success) uiStyles.value = d.data || []
   } catch {}
+}
+
+// ---- 布局：会话列表可收起，右侧上下文可展开 / 收起（记在浏览器里） ----
+const KEY_LIST = 'devforge.chatListCollapsed'
+const KEY_CTX = 'devforge.chatContextOpen'
+const readPref = (key) => { try { return localStorage.getItem(key) || '' } catch { return '' } }
+const writePref = (key, value) => { try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key) } catch {} }
+const listCollapsed = ref(readPref(KEY_LIST) === '1')
+const contextOpen = ref(readPref(KEY_CTX) !== '0')
+// 右侧上下文只在窗口足够宽时显示（1280 起）
+const isWide = ref(window.innerWidth >= 1280)
+const onResize = () => { isWide.value = window.innerWidth >= 1280 }
+window.addEventListener('resize', onResize)
+function toggleList() {
+  if (window.innerWidth < 768) { showSidebar.value = !showSidebar.value; return }
+  listCollapsed.value = !listCollapsed.value
+  writePref(KEY_LIST, listCollapsed.value ? '1' : '')
+}
+function toggleContext() {
+  contextOpen.value = !contextOpen.value
+  writePref(KEY_CTX, contextOpen.value ? '' : '0')
 }
 
 // 待查看功能
@@ -306,7 +365,9 @@ const runningTasks = computed(() => {
 // conversations 是当前列表这一页的数据；convIndex 汇集所有已知会话的整理信息（标题、归属、置顶…），
 // 当前会话不在列表这一页里时（被筛选掉、在下一页）标题和状态照样能显示
 const convIndex = ref(new Map())
-const listState = ref({ q: '', projectId: '', archived: false, total: 0, hasMore: false, loading: false })
+// 按项目筛选与顶栏的"当前项目"是同一件事：带着 ?project= 进来时以它为准
+const initialProject = typeof route.query.project === 'string' && route.query.project ? route.query.project : currentProjectId.value
+const listState = ref({ q: '', projectId: initialProject, archived: false, total: 0, hasMore: false, loading: false })
 const PAGE_SIZE = 100
 let listSeq = 0          // 只采用最后一次请求的结果
 
@@ -320,12 +381,17 @@ const patchConv = (id, patch) => {
   if (item) Object.assign(item, patch)
 }
 const activeConv = computed(() => (activeId.value ? convIndex.value.get(activeId.value) || null : null))
+const activeProject = computed(() => (activeConv.value && activeConv.value.app_project_id
+  ? projects.value.find(p => p.id === activeConv.value.app_project_id) || null
+  : null))
 
 const currentTitle = computed(() => {
   if (!activeId.value) return '选择一个对话'
   const conv = convIndex.value.get(activeId.value) || conversations.value.find(c => c.id === activeId.value)
   return conv ? conv.title : '对话'
 })
+// 顶栏"/"后面显示当前对话的标题
+watch(currentTitle, (title) => { setContextTitle(title === '选择一个对话' ? '' : title) }, { immediate: true })
 
 async function fetchConvs({ append = false } = {}) {
   const { q, projectId, archived } = listState.value
@@ -373,6 +439,7 @@ function onSearch(q) {
 function onFilterProject(projectId) {
   listState.value = { ...listState.value, projectId }
   showWatchOnly.value = false
+  setCurrentProject(projectId)
   fetchConvs()
 }
 function onToggleArchived() {
@@ -380,13 +447,21 @@ function onToggleArchived() {
   showWatchOnly.value = false
   fetchConvs()
 }
-// 其他页面（项目卡片上的"查看对话"）要求按项目筛选
+// 其他页面（项目页的"查看对话"）要求按项目筛选
 function onFilterConversations(e) {
   const projectId = e.detail?.projectId || ''
   listState.value = { ...listState.value, projectId }
   showWatchOnly.value = false
+  setCurrentProject(projectId)
   fetchConvs()
 }
+// 在顶栏切换了项目：会话列表跟着按它筛选
+watch(currentProjectId, (id) => {
+  if (id === listState.value.projectId) return
+  listState.value = { ...listState.value, projectId: id, q: '' }
+  showWatchOnly.value = false
+  fetchConvs()
+})
 
 // 操作失败的原因（例如选用的模型配置已停用）显示在提示条里，几秒后消失
 const actionError = ref('')
@@ -397,8 +472,13 @@ const showActionError = (text) => {
   actionErrorTimer = setTimeout(() => { actionError.value = '' }, 8000)
 }
 
+const moreOpen = ref(false)
+const moreMenuRef = ref(null)
+const closeMore = () => { moreOpen.value = false }
+
 async function updateMeta(id, patch) {
   modelMenuOpen.value = false
+  moreOpen.value = false
   try {
     const r = await fetch(`${API}/api/conversations/${id}/meta`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
@@ -432,6 +512,13 @@ function openTasksFor(conversationId) {
   router.push({ path: '/tasks', query: { conversationId } })
 }
 
+// 头部"更多"里的重命名
+function renameCurrent() {
+  moreOpen.value = false
+  const title = window.prompt('重命名对话', currentTitle.value || '')
+  if (title !== null && title.trim()) renameConv(activeId.value, title.trim())
+}
+
 // ---- 这个会话使用的模型配置：发送前就显示出来，任务执行时用 ----
 const modelInfo = ref(null)
 const modelProfiles = ref([])
@@ -458,6 +545,13 @@ const modelLabel = computed(() => {
   const effective = modelInfo.value?.effective
   return effective ? `${effective.name} · ${effective.model}` : 'CLI 全局配置'
 })
+// 右侧上下文里对模型配置的说明
+const modelNote = computed(() => {
+  const info = modelInfo.value
+  if (!info || !info.effective) return '没有模型配置，任务沿用 Claude CLI 自己的全局配置'
+  if (info.selected && info.effective.id !== info.selected.id) return `这个会话选定的配置「${info.selected.name}」已停用，新任务将使用「${info.effective.name}」`
+  return info.selected ? '这个会话指定了这份配置' : `跟随默认配置${info.default ? `「${info.default.name}」` : ''}`
+})
 const modelOptions = computed(() => {
   const selected = modelInfo.value?.selected
   const list = modelProfiles.value.filter(p => p.enabled || (selected && p.id === selected.id))
@@ -473,6 +567,7 @@ async function chooseModel(profileId) {
 }
 function onDocClick(e) {
   if (modelMenuOpen.value && modelMenuRef.value && !modelMenuRef.value.contains(e.target)) modelMenuOpen.value = false
+  if (moreOpen.value && moreMenuRef.value && !moreMenuRef.value.contains(e.target)) moreOpen.value = false
 }
 const activeNotice = computed(() => {
   if (actionError.value) return actionError.value
@@ -483,6 +578,11 @@ const activeNotice = computed(() => {
   }
   if (info.resumeCheck && info.resumeCheck.pending) return info.resumeCheck.notice
   return ''
+})
+// 右侧上下文里的任务状态：只反映真实状态
+const contextStatus = computed(() => {
+  if (isProcessing.value) return cancelNote.value.id === activeId.value ? 'finishing' : 'running'
+  return currentQueuedMessageIds.value.length ? 'queued' : 'idle'
 })
 
 async function fetchMessages(id) {
@@ -507,14 +607,20 @@ function onSelect(id) {
 async function createConv() {
   const r = await fetch(`${API}/api/conversations`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: '新对话' })
+    body: JSON.stringify({ title: '新对话', appProjectId: currentProjectId.value || undefined })
   })
   const d = await r.json()
-  if (d.success) { await fetchConvs(); activeId.value = d.data.id; localStorage.setItem('activeConvId', d.data.id); showSidebar.value = false }
+  if (d.success) {
+    indexRow(d.data)
+    await fetchConvs()
+    activeId.value = d.data.id
+    localStorage.setItem('activeConvId', d.data.id)
+    showSidebar.value = false
+  }
 }
 
 async function deleteConv(id) {
-  if (!confirm('删除此对话？')) return
+  if (!confirm('删除此对话？对话记录和任务记录会一并删除，无法恢复。')) return
   await fetch(`${API}/api/conversations/${id}`, { method: 'DELETE' })
   if (activeId.value === id) { activeId.value = null; messages.value = []; localStorage.removeItem('activeConvId') }
   fetchConvs()
@@ -802,7 +908,7 @@ function connectWs() {
     } else if (data.type === 'title_updated') {
       patchConv(data.conversationId, { title: data.title })
     } else if (data.type === 'conversation_updated') {
-      // 新的 WebSocket 消息类型：某个会话的整理信息（置顶、归档、项目、模型配置）变了
+      // WebSocket 消息类型 conversation_updated：某个会话的整理信息（置顶、归档、项目、模型配置）变了
       indexRow(data.conversation)
       if (activeId.value === data.conversation?.id) fetchModelInfo()
       scheduleListRefresh()
@@ -811,13 +917,16 @@ function connectWs() {
   socket.open()
 }
 
-// 监听来自 App.vue 的对话切换事件（一键修Bug触发）
+// 监听来自其他页面的对话切换事件（一键修Bug、项目页的对话入口）
 function onSwitchConversation(e) {
   const id = e.detail?.id
   if (id) {
     // 新建的会话可能落在当前的筛选条件之外（例如正在按别的项目筛选）：清掉筛选再选中它
     const { q, projectId, archived } = listState.value
-    if (q || projectId || archived) listState.value = { ...listState.value, q: '', projectId: '', archived: false }
+    if (q || projectId || archived) {
+      listState.value = { ...listState.value, q: '', projectId: '', archived: false }
+      setCurrentProject('')
+    }
     activeId.value = id
     localStorage.setItem('activeConvId', id)
     fetchConvs()
@@ -828,6 +937,7 @@ watch(activeId, (id) => {
   fetchMessages(id)
   isProcessing.value = id ? processingList.value.includes(id) : false
   modelMenuOpen.value = false
+  moreOpen.value = false
   fetchModelInfo()
 })
 
@@ -859,14 +969,10 @@ watch(isProcessing, (val) => {
   else stopTodoPoll()
 })
 onMounted(() => {
-  // 其他页面带着筛选条件过来（项目卡片上的"查看对话"：/chat?project=<项目 ID>）
-  const projectFilter = typeof route.query.project === 'string' ? route.query.project : ''
-  if (projectFilter) listState.value = { ...listState.value, projectId: projectFilter }
   fetchConvs()
   fetchPages()
   fetchSkills()
   fetchUiStyles()
-  fetchProjects()
   fetchModelProfiles()
   connectWs()
   window.addEventListener('switch-conversation', onSwitchConversation)
@@ -877,9 +983,35 @@ onUnmounted(() => {
   if (socket) socket.close()
   stopTodoPoll()
   clearTimeout(listRefreshTimer)
+  setContextTitle('')
   window.removeEventListener('switch-conversation', onSwitchConversation)
   window.removeEventListener('filter-conversations', onFilterConversations)
+  window.removeEventListener('resize', onResize)
   document.removeEventListener('click', onDocClick)
   clearTimeout(actionErrorTimer)
 })
 </script>
+
+<style scoped>
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 15rem;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background-color 0.12s;
+}
+.model-chip:hover { color: var(--text-primary); border-color: var(--border-strong); background: var(--surface-raised); }
+.model-chip.is-set { color: var(--accent); border-color: var(--brand-300); background: var(--accent-tint); }
+.model-chip.is-set:hover { color: var(--accent-hover); border-color: var(--accent); background: var(--accent-soft); }
+.fade-enter-active, .fade-leave-active { transition: opacity 0.16s ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+</style>

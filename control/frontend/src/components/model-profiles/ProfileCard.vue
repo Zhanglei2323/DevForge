@@ -1,93 +1,90 @@
 <template>
-  <div class="model-profile-card group p-4 rounded-xl border transition-colors" :data-profile-id="profile.id"
-    :class="profile.isDefault ? 'bg-brand-50/40 border-brand-100' : 'bg-surface border-stone-200 hover:border-stone-300'">
+  <div class="model-profile-card group px-4 py-3.5 border-b border-line-0 last:border-b-0 transition-colors duration-100" :data-profile-id="profile.id"
+    :class="profile.isDefault ? 'bg-accent-tint/40' : 'hover:bg-stone-50'">
     <div class="flex items-start">
       <div class="flex-1 min-w-0">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="font-medium text-sm text-ink-900">{{ profile.name }}</span>
-          <span v-if="profile.isDefault" class="text-[10px] px-2 py-0.5 bg-brand-500 text-white rounded-full font-medium">默认</span>
-          <span v-if="!profile.enabled" class="text-[10px] px-2 py-0.5 bg-stone-100 text-ink-500 rounded-full font-medium">已停用</span>
+          <span class="font-medium text-sm text-fg">{{ profile.name }}</span>
+          <span v-if="profile.isDefault" class="chip border-accent bg-accent text-accent-fg">默认</span>
+          <span v-if="!profile.enabled" class="chip">已停用</span>
         </div>
-        <p class="text-xs text-ink-500 mt-1 break-all">
-          <span>{{ profile.providerLabel || profile.provider }}</span>
+        <p class="text-xs text-fg-3 mt-1 break-all leading-5">
+          <span class="text-fg-2">{{ profile.providerLabel || profile.provider }}</span>
           <span v-if="profile.model"> · {{ profile.model }}</span>
-          <span v-if="profile.hasApiKey"> · 密钥 <code class="font-mono">{{ profile.apiKeyMasked }}</code></span>
-          <span v-if="profile.hasProxyKey"> · 代理密钥 <code class="font-mono">{{ profile.proxyKeyMasked }}</code></span>
+          <span v-if="profile.hasApiKey"> · 密钥 <code class="mono text-fg-2">{{ profile.apiKeyMasked }}</code></span>
+          <span v-if="profile.hasProxyKey"> · 代理密钥 <code class="mono text-fg-2">{{ profile.proxyKeyMasked }}</code></span>
         </p>
-        <p v-if="profile.baseUrl || profile.proxyUrl" class="text-[11px] text-ink-400 mt-0.5 font-mono break-all">{{ profile.baseUrl || profile.proxyUrl }}</p>
-        <p class="text-[11px] text-ink-400 mt-1">
-          <span :class="profile.usageCount > 0 ? 'text-ink-600' : ''">{{ profile.usageCount > 0 ? `${profile.usageCount} 个会话在用` : '没有被会话使用' }}</span>
+        <p v-if="profile.baseUrl || profile.proxyUrl" class="mono text-fg-3 mt-0.5 break-all">{{ profile.baseUrl || profile.proxyUrl }}</p>
+        <p class="text-[11px] text-fg-3 mt-1">
+          <span :class="profile.usageCount > 0 ? 'text-fg-2' : ''">{{ profile.usageCount > 0 ? `${profile.usageCount} 个会话在用` : '没有被会话使用' }}</span>
         </p>
 
         <!-- 脚本类提供商：配置写进 CLI 的全局配置，只有默认的那一份可用 -->
-        <p v-if="meta && !meta.envBased" class="mt-2 text-[11px] text-amber-700 leading-relaxed">
-          <i class="ph-fill ph-warning mr-1"></i>通过官方安装脚本写入 CLI 的全局配置，只有设为默认配置的那一份可用。
+        <p v-if="meta && !meta.envBased" class="mt-2 text-[11px] text-warn leading-5">
+          <i class="ph ph-warning mr-1"></i>通过官方安装脚本写入 CLI 的全局配置，只有设为默认配置的那一份可用。
         </p>
 
         <!-- 最近一次测试结果：只显示接口返回的真实结果 -->
         <div class="mt-2 space-y-1">
-          <p v-if="meta && meta.apiTestSupported" class="text-[11px] flex items-start gap-1.5" :class="apiLine.tone">
-            <i class="ph-bold mt-px" :class="apiLine.icon"></i>
+          <p v-if="meta && meta.apiTestSupported" class="text-[11px] flex items-start gap-1.5 leading-5" :class="apiLine.tone">
+            <i class="ph mt-[3px] shrink-0" :class="apiLine.icon"></i>
             <span class="min-w-0">
-              <span class="text-ink-500">接口测试：</span>{{ apiLine.text }}
-              <span v-if="apiLine.detail" class="text-ink-400 block truncate" :title="apiLine.detail">{{ apiLine.detail }}</span>
+              <span class="text-fg-3">接口测试：</span>{{ apiLine.text }}
+              <span v-if="apiLine.detail" class="text-fg-3 block truncate" :title="apiLine.detail">{{ apiLine.detail }}</span>
             </span>
           </p>
-          <p class="text-[11px] flex items-start gap-1.5" :class="cliLine.tone">
-            <i class="ph-bold mt-px" :class="cliLine.icon"></i>
+          <p class="text-[11px] flex items-start gap-1.5 leading-5" :class="cliLine.tone">
+            <i class="ph mt-[3px] shrink-0" :class="cliLine.icon"></i>
             <span class="min-w-0">
-              <span class="text-ink-500">CLI 测试：</span>{{ cliLine.text }}
-              <span v-if="cliLine.detail" class="text-ink-400 block truncate" :title="cliLine.detail">{{ cliLine.detail }}</span>
+              <span class="text-fg-3">CLI 测试：</span>{{ cliLine.text }}
+              <span v-if="cliLine.detail" class="text-fg-3 block truncate" :title="cliLine.detail">{{ cliLine.detail }}</span>
             </span>
           </p>
         </div>
       </div>
 
-      <!-- 编辑 / 删除：桌面上悬停卡片时出现；触屏没有悬停，保持可见（否则点不到） -->
-      <div class="flex gap-1 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0 ml-3">
-        <button type="button" @click="$emit('edit')" title="编辑" data-action="edit"
-          class="w-7 h-7 flex items-center justify-center text-ink-400 hover:text-brand-600 hover:bg-brand-50 rounded-full transition-colors">
-          <i class="ph ph-pencil-simple text-sm"></i>
+      <!-- 编辑 / 删除：桌面上悬停这一行时出现；触屏没有悬停，保持可见（否则点不到） -->
+      <div class="flex gap-0.5 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0 ml-3 -mr-1.5 -mt-1">
+        <button type="button" @click="$emit('edit')" title="编辑" data-action="edit" class="icon-btn icon-btn-sm">
+          <i class="ph ph-pencil-simple"></i>
         </button>
-        <button type="button" @click="$emit('delete')" data-action="delete" :disabled="profile.usageCount > 0"
-          class="w-7 h-7 flex items-center justify-center text-ink-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+        <button type="button" @click="$emit('delete')" data-action="delete" :disabled="profile.usageCount > 0" class="icon-btn icon-btn-sm hover:!text-err"
           :title="profile.usageCount > 0 ? `有 ${profile.usageCount} 个会话正在使用这份配置，不能删除。请先在这些会话里改用其他模型。` : '删除'">
-          <i class="ph ph-trash text-sm"></i>
+          <i class="ph ph-trash"></i>
         </button>
       </div>
     </div>
 
-    <div class="mt-3 pt-3 border-t border-stone-200 flex flex-wrap items-center gap-1.5">
-      <button v-if="meta && meta.apiTestSupported" type="button" @click="$emit('test-api')" :disabled="!!busy"
-        class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+    <div class="mt-3 pt-3 border-t border-line-0 flex flex-wrap items-center gap-1.5">
+      <button v-if="meta && meta.apiTestSupported" type="button" class="btn btn-sm" @click="$emit('test-api')" :disabled="!!busy">
+        <i v-if="busy === 'test-api'" class="ph ph-circle-notch animate-spin"></i>
         {{ busy === 'test-api' ? '测试中...' : '测试接口' }}
       </button>
-      <button type="button" @click="$emit('test-cli')" :disabled="!!busy || !cliTestable" :title="cliTestTitle"
-        class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+      <button type="button" class="btn btn-sm" @click="$emit('test-cli')" :disabled="!!busy || !cliTestable" :title="cliTestTitle">
+        <i v-if="busy === 'test-cli'" class="ph ph-circle-notch animate-spin"></i>
         {{ busy === 'test-cli' ? 'CLI 测试中...' : '测试 CLI' }}
       </button>
-      <button v-if="!profile.isDefault" type="button" @click="$emit('set-default')" :disabled="!!busy || !profile.enabled"
-        :title="profile.enabled ? '新会话默认使用这份配置' : '已停用的配置不能设为默认，请先启用'"
-        class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-brand-50 hover:text-brand-700 hover:border-brand-100 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+      <button v-if="!profile.isDefault" type="button" class="btn btn-sm btn-accent" @click="$emit('set-default')" :disabled="!!busy || !profile.enabled"
+        :title="profile.enabled ? '新会话默认使用这份配置' : '已停用的配置不能设为默认，请先启用'">
         设为默认
       </button>
-      <button type="button" @click="$emit('toggle-enabled')" :disabled="!!busy" :title="profile.enabled ? '停用后不能再用它发起新任务' : '重新启用这份配置'"
-        class="text-xs font-medium px-3 py-1.5 rounded-full border border-stone-200 text-ink-600 hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+      <button type="button" class="btn btn-sm" @click="$emit('toggle-enabled')" :disabled="!!busy" :title="profile.enabled ? '停用后不能再用它发起新任务' : '重新启用这份配置'">
         {{ profile.enabled ? '停用' : '启用' }}
       </button>
-      <span v-if="busy === 'test-cli'" class="text-[11px] text-ink-400">最长约 1 分钟，是一次真实调用</span>
+      <span v-if="busy === 'test-cli'" class="text-[11px] text-fg-3">最长约 1 分钟，是一次真实调用</span>
     </div>
 
-    <p v-if="notice" class="mt-2 text-[11px] text-red-600 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">{{ notice }}</p>
+    <p v-if="notice" class="notice notice-err mt-2 !py-2 !text-[12px]" data-testid="profile-notice"><i class="ph ph-warning-circle"></i><span>{{ notice }}</span></p>
   </div>
 </template>
 
 <script setup>
 import { computed } from 'vue'
+import { clock, day } from '../../utils/datetime'
 
 /**
  * 一份模型配置的卡片（TASK-05 多模型配置）。
- * 显示的信息全部来自接口返回的脱敏形态：密钥只有"是否已配置"和掩码值，界面拿不到也不保存明文。
+ * 显示的信息全部来自接口返回的脱敏形态：密钥只有“是否已配置”和掩码值，界面拿不到也不保存明文。
  * 测试结果只展示服务端记录的真实结果与耗时，不推测。
  */
 const props = defineProps({
@@ -104,18 +101,18 @@ const fmtTime = (value) => {
   if (Number.isNaN(d.getTime())) return ''
   const n = new Date()
   return d.toDateString() === n.toDateString()
-    ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    : d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' }) + ' ' + d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+    ? clock(d)
+    : day(d) + ' ' + clock(d)
 }
 const fmtLatency = (ms) => (Number.isFinite(ms) ? (ms >= 1000 ? `${(ms / 1000).toFixed(1)} 秒` : `${Math.round(ms)} 毫秒`) : '')
 
 function line(kind) {
   const isApi = kind === 'api'
   if (props.busy === kind) {
-    return { icon: 'ph-circle-notch animate-spin', tone: 'text-brand-600', text: isApi ? '测试中...' : '测试中（最长约 1 分钟）...' }
+    return { icon: 'ph-circle-notch animate-spin', tone: 'text-accent', text: isApi ? '测试中...' : '测试中（最长约 1 分钟）...' }
   }
   const result = isApi ? props.profile.lastApiTest : props.profile.lastCliTest
-  if (!result) return { icon: 'ph-minus', tone: 'text-ink-300', text: '尚未测试' }
+  if (!result) return { icon: 'ph-minus', tone: 'text-fg-3', text: '尚未测试' }
   const at = isApi ? props.profile.lastApiTestAt : props.profile.lastCliTestAt
   const parts = []
   if (result.message) parts.push(result.message)
@@ -125,7 +122,7 @@ function line(kind) {
   }
   const time = fmtTime(result.at || at)
   if (time) parts.push(time)
-  const tone = result.ok ? 'text-emerald-600' : (result.category === 'unsupported' ? 'text-ink-400' : 'text-red-600')
+  const tone = result.ok ? 'text-ok' : (result.category === 'unsupported' ? 'text-fg-3' : 'text-err')
   const icon = result.ok ? 'ph-check-circle' : (result.category === 'unsupported' ? 'ph-minus' : 'ph-x-circle')
   return { icon, tone, text: parts.join(' · '), detail: result.detail || '' }
 }

@@ -1,5 +1,5 @@
 <template>
-  <div class="h-12 bg-white border-b border-stone-200 flex items-center px-4 gap-3 shrink-0 z-10">
+  <div class="h-12 bg-paper border-b border-stone-200 flex items-center px-4 gap-3 shrink-0 z-10">
     <!-- Left: Project selector -->
     <div class="flex items-center gap-2">
       <div class="relative" ref="dropdownRef">
@@ -13,7 +13,7 @@
         </button>
         <div
           v-if="dropdownOpen"
-          class="absolute top-full left-0 mt-1 w-56 bg-white rounded-xl border border-stone-200 shadow-lg py-1 z-30"
+          class="absolute top-full left-0 mt-1 w-56 bg-paper rounded-xl border border-stone-200 shadow-lg py-1 z-30"
         >
           <div
             v-for="p in projects"
@@ -117,7 +117,7 @@
         </button>
         <div
           v-if="appDropdownOpen"
-          class="absolute top-full left-1/2 -translate-x-1/2 mt-1 w-72 bg-white rounded-xl border border-stone-200 shadow-lg z-30 overflow-hidden"
+          class="absolute top-full left-1/2 -translate-x-1/2 mt-1 w-72 bg-paper rounded-xl border border-stone-200 shadow-lg z-30 overflow-hidden"
         >
           <!-- Search input -->
           <div class="p-2 border-b border-stone-100">
@@ -198,10 +198,10 @@
     <!-- Rename dialog -->
     <div
       v-if="renaming"
-      class="fixed inset-0 bg-ink-900/20 z-50 flex items-center justify-center"
+      class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center"
       @click.self="renaming = false"
     >
-      <div class="bg-white rounded-2xl shadow-xl border border-stone-200 p-5 w-80">
+      <div class="bg-paper rounded-2xl shadow-xl border border-stone-200 p-5 w-80">
         <h3 class="text-sm font-medium text-ink-900 mb-3">重命名画布</h3>
         <input
           ref="renameInput"
@@ -219,7 +219,7 @@
           </button>
           <button
             @click="confirmRename"
-            class="px-3 py-1.5 text-sm text-white bg-brand-500 hover:bg-brand-600 rounded-lg"
+            class="px-3 py-1.5 text-sm text-accent-fg bg-brand-500 hover:bg-brand-600 rounded-lg"
           >
             确认
           </button>

@@ -1,5 +1,5 @@
 <template>
-  <div ref="containerEl" class="w-full h-full bg-[#1a1a2e]"></div>
+  <div ref="containerEl" class="w-full h-full bg-sunken"></div>
 </template>
 
 <script setup>
@@ -66,20 +66,30 @@ function disconnect() {
 }
 
 onMounted(() => {
+  // 配色跟随控制台的 Forge Dark 主题（只改外观）
   terminal = new Terminal({
     theme: {
-      background: '#1a1a2e',
-      foreground: '#d4d4d8',
-      cursor: '#a78bfa',
-      selectionBackground: '#6366f133',
-      black: '#1a1a2e',
-      red: '#f87171',
-      green: '#4ade80',
-      yellow: '#facc15',
-      blue: '#60a5fa',
-      magenta: '#c084fc',
-      cyan: '#22d3ee',
-      white: '#d4d4d8',
+      background: '#0C0D0F',
+      foreground: '#E9EBEC',
+      cursor: '#FEAD59',
+      cursorAccent: '#0C0D0F',
+      selectionBackground: '#3E4147',
+      black: '#101213',
+      red: '#F0716A',
+      green: '#5ACC99',
+      yellow: '#F3B54A',
+      blue: '#7BAEE0',
+      magenta: '#C9A6F0',
+      cyan: '#6CCBD6',
+      white: '#E9EBEC',
+      brightBlack: '#6F7682',
+      brightRed: '#F7928C',
+      brightGreen: '#7FDDB2',
+      brightYellow: '#F8CB7C',
+      brightBlue: '#A3C8EC',
+      brightMagenta: '#D9C0F6',
+      brightCyan: '#98DEE6',
+      brightWhite: '#FFFFFF',
     },
     fontSize: 13,
     fontFamily: "'Cascadia Code', 'Fira Code', Consolas, monospace",

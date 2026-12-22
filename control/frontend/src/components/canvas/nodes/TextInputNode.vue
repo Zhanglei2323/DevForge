@@ -1,5 +1,5 @@
 <template>
-  <div class="w-full h-full flex flex-col bg-white rounded-lg shadow-sm border border-blue-200 overflow-hidden">
+  <div class="w-full h-full flex flex-col bg-paper rounded-lg shadow-sm border border-blue-200 overflow-hidden">
     <div class="h-7 bg-blue-50 text-xs flex items-center px-2 gap-1.5 shrink-0 border-b border-blue-100">
       <i class="ph ph-text-aa text-sm text-blue-500"></i>
       <span class="text-blue-700 font-medium">文本输入</span>
