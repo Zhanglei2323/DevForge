@@ -128,7 +128,7 @@ TASK-04A 清单里的其余问题（任务取消后丢消息、遗留进程回�
 | # | 问题 | 是否涉及冻结模块 | 说明 |
 |---|---|---|---|
 | 25 | 现有"导出为容器"功能对口令的处理 | 否 | 导出容器的访问口令以明文保存在 `exported_containers.auth_password`，通过 `docker run -e` 写在命令行里（`control/server/modules/export.js` 第 293–301、615–623 行），`GET /api/exports` 把它明文返回给已登录的控制台，对话消息里也会显示。TASK-05 没有改动这个功能；新做的"访问密码"不经过这里。建议改造"独立交付"时一并处理 |
-| 26 | 应用仓库的提交者身份仍是上游默认值 | 否 | 应用内部仓库的提交者是 `Digital Avatar Bot <bot@digital-avatar.local>`（来自 `.env.example`、compose 的默认值和 `git.js`）。TASK-05 按要求没有改环境变量名和默认值；只影响应用仓库里的提交记录 |
+| 26 | 应用仓库的提交者身份仍是上游默认值（TASK-09 已处理） | 否 | TASK-09 起默认提交者是 `DevForge Bot <bot@devforge.local>`（`.env.example`、compose 的默认值和 `git.js` 三处一致；变量名 `GIT_USER_NAME` / `GIT_USER_EMAIL` 不变）。**已有的实例要注意**：安装目录里 `.env` 如果还写着旧值 `GIT_USER_NAME=Digital Avatar Bot`，它会覆盖默认值，新提交仍然是旧名字——想改就编辑该实例的 `.env` 后重启控制容器。历史提交不会被改写 |
 | 27 | 应用后端对未知的 `/api/*` 路径返回前端页面框架（HTTP 200） | 否 | `app/server/index.js` 的 SPA 兜底对所有未匹配的路径返回 `index.html`，包括 `/api/…`。客户端会把一段 HTML 当成接口返回；不影响现有功能 |
 | 28 | 模型的 `miniprogram` 应用类型是 web-view 套壳 | 是（`modules/claude.js` 的提示词） | 生成的是网页，由 `shell/miniprogram` 里的 `<web-view>` 加载，不是原生小程序（见 `deploy/research/miniprogram-feasibility.md`） |
 | 29 | 应用心跳在生产构建下指向 `<主机>:3000` | 否 | `app/frontend/src/heartbeat.js`：生产构建向 `http://<当前主机名>:3000/api/heartbeat` 发心跳。经反向代理或独立部署时这个地址上没有控制端，请求失败（只在浏览器控制台里出一条警告） |
