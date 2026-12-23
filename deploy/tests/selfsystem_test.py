@@ -42,11 +42,18 @@ def load_env(path):
     env = {}
     with open(path, encoding='utf-8') as f:
         for line in f:
-            m = re.match(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
+            m = re.match(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$', line.rstrip('\r\n'))
             if m:
-                v = m.group(2).strip()
-                if len(v) >= 2 and v[0] == v[-1] and v[0] in '"\'':
-                    v = v[1:-1]
+                raw = m.group(2)
+                v = raw.strip()
+                if v and v[0] in '"\'':
+                    # 引号里的 # 不是注释
+                    q = v[0]
+                    end = v.find(q, 1)
+                    v = v[1:end] if end > 0 else v[1:]
+                else:
+                    # 未加引号：空白后面的 # 是行内注释（与 Docker Compose 的规则一致）；等号后只有注释 = 空值
+                    v = '' if raw != raw.lstrip() and v.startswith('#') else re.split(r'\s#', v, maxsplit=1)[0].rstrip()
                 env[m.group(1)] = v
     return env
 

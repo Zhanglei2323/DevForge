@@ -66,7 +66,8 @@ on_error() {
 
 # docker 命令：当前会话还不在这个组里时，以 docker 组的身份执行
 dc() { "$DC" "$@"; }
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ENV_FILE" 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ENV_FILE"; }
 set_env() {   # $1=变量名 $2=值：已有就替换，没有就追加（值里不含换行）
     K="$1" V="$2" awk -F= 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]; done=0}
         { if ($1==k && !done) { print k "=" v; done=1 } else print }
@@ -241,6 +242,10 @@ BUSY=""
 for pair in "控制台:CONTROL_PORT:42617" "开发环境前端:APP_FRONTEND_PORT:53781" "开发环境后端:APP_BACKEND_PORT:53783" "生产环境:APP_PROD_PORT:53780"; do
     name=${pair%%:*}; rest=${pair#*:}; key=${rest%%:*}; def=${rest#*:}
     port=$(getenv "$key"); port=${port:-$def}
+    # 值必须是 1–65535 的整数。不做这一步的话，写错的值在占用检查里“查不到”会被当成可用
+    if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        die "$key 的值不是有效端口（应为 1–65535 的整数，等号后只写数字）。请编辑 .env 修正后重新执行本脚本"
+    fi
     case " $OURS " in *" $port "*) continue ;; esac
     if taken "$port"; then BUSY="$BUSY $name($key=$port)"; fi
 done

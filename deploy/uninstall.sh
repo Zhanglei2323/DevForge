@@ -31,7 +31,8 @@ die()  { printf '\n\033[1;31m停止\033[0m  %s\n' "$*" >&2; exit 1; }
 dc() {
     if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
 }
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' .env 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" .env; }
 
 [ -f .env ] || die "当前目录没有 .env：这里不像是一个安装过的 DevForge。数据卷名由 .env 里的 COMPOSE_PROJECT_NAME 决定，没有它无法确定该删哪个"
 PROJECT=$(getenv COMPOSE_PROJECT_NAME); PROJECT=${PROJECT:-$(basename "$ROOT" | tr 'A-Z' 'a-z')}

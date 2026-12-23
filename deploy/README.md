@@ -96,6 +96,7 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 - `uninstall.sh`：卸载。默认只删除容器并保留数据卷；`--images` 连镜像一起删；`--purge` 连数据卷一起删（要输入项目名确认）。
 - `tests/fresh_install_test.py`：全新安装功能验证——对刚装好、没有数据的实例，从登录、配置模型、创建项目，到执行 AI 任务、发布、回退走一遍。
 - `tests/via_domain.py`：让现有的回归脚本经正式域名运行（自动带上开发环境的授权）。
+- `tests/envget_test.sh`：`bin/envget.sh` 的回归测试（各脚本读取 `.env` 时如何处理行内注释与引号），不依赖 Docker。
 - `tests/nginx_checks.py`：Nginx 专项检查（根路径 WebSocket 长连接、HMR、调试接口拦截、缓存头、上传体积、iframe、版本与框架标识、延迟）。
 - `tests/model_test.py`：模型链路对照测试（对话、流式输出、工具调用、会话恢复、创建与修改应用），同一组任务分别走直连与 Nginx。
 - `tests/server_unit_test.sh`（含 `server_unit_test.mjs`）：服务端单元测试——文本块拼接、任务进程回收、应用验证结果、重启互斥、页面口令不外泄。在 control 镜像的一次性容器里执行，不碰真实数据。

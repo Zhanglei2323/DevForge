@@ -21,7 +21,8 @@ dc() {
     if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
 }
 log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' .env; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" .env; }
 
 [ -f .env ] || { echo "缺少 .env（请参考 .env.example 创建）" >&2; exit 1; }
 U=$(getenv AUTH_USERNAME); P=$(getenv AUTH_PASSWORD)

@@ -26,7 +26,8 @@ DRYRUN_DIR="$ROOT/deploy/.run/nginx-dryrun"
 MODE=${1:-}
 NGINX_BIN=$(command -v nginx 2>/dev/null || echo /usr/sbin/nginx)
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env"; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 port() { local v; v="$(getenv "$1")"; [ -n "$v" ] || v="$2"; echo "$v"; }
 NC=$(port NGINX_CONTROL_PORT 8080); NA=$(port NGINX_APP_DEV_PORT 8081); NP=$(port NGINX_APP_PROD_PORT 8082)
 

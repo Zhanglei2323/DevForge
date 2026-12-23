@@ -22,7 +22,8 @@ log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 mkdir -p deploy/.run
 dc ps -q >/dev/null
 # compose 的镜像名：<COMPOSE_PROJECT_NAME 或目录名（小写）>-<服务名>
-PROJECT=$(awk -F= '$1=="COMPOSE_PROJECT_NAME"{print $2; exit}' .env); PROJECT=$(echo "${PROJECT:-$(basename "$ROOT")}" | tr 'A-Z' 'a-z')
+. "$ROOT/deploy/bin/envget.sh"   # envget：按 Docker Compose 的规则读取 .env（去掉行内注释）
+PROJECT=$(envget COMPOSE_PROJECT_NAME .env); PROJECT=$(echo "${PROJECT:-$(basename "$ROOT")}" | tr 'A-Z' 'a-z')
 
 for svc in control app-dev app-prod; do
     log "构建 $svc（$(date '+%H:%M:%S')）"

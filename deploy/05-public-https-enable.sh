@@ -57,7 +57,8 @@ info() { printf '         %s\n' "$*"; }
 warn() { printf '    \033[1;33m注意\033[0m  %s\n' "$*" >&2; }
 usage() { sed -n '4,12p' "$0" | sed -E 's/^#( |$)//'; }
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env"; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 port() { local v; v="$(getenv "$1")"; [ -n "$v" ] || v="$2"; echo "$v"; }
 valid_ip() {   # IPv4 / IPv6，可带 /掩码长度
     [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ || "$1" =~ ^([0-9A-Fa-f]{0,4}:)([0-9A-Fa-f]{0,4}:)*[0-9A-Fa-f]{0,4}(/[0-9]{1,3})?$ ]]

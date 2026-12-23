@@ -27,7 +27,8 @@ VOLUMES="app-data control-data claude-home claude-data"
 dc() {
     if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
 }
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' .env 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" .env; }
 PROJECT=${SELF_SYSTEM_PROJECT:-$(getenv COMPOSE_PROJECT_NAME)}
 PROJECT=${PROJECT:-$(basename "$ROOT")}      # 与 docker compose 的默认规则一致（未设置时取目录名）
 

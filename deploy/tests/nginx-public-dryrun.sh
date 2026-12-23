@@ -30,7 +30,8 @@ HTTPS_PORT=${HTTPS_PORT:-18443}
 [ -x "$NGINX_BIN" ] || { echo "找不到 nginx 可执行文件（先执行 deploy/01-install-host.sh）" >&2; exit 1; }
 mkdir -p "$RUN/tmp"
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env" 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 
 # pid 文件存在、进程还在、而且确实是本私有实例（防止 pid 被别的进程复用后误判、误发信号）
 is_running() {

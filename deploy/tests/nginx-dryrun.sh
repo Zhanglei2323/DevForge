@@ -19,7 +19,8 @@ CMD=${1:-status}
 [ -x "$NGINX_BIN" ] || { echo "找不到 nginx 可执行文件（先执行 deploy/01-install-host.sh）" >&2; exit 1; }
 mkdir -p "$RUN/tmp"
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env" 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 port() { local v; v="$(getenv "$1")"; [ -n "$v" ] || v="$2"; echo "$v"; }
 NC=$(port NGINX_CONTROL_PORT 8080); NA=$(port NGINX_APP_DEV_PORT 8081); NP=$(port NGINX_APP_PROD_PORT 8082)
 
