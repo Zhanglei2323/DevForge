@@ -44,7 +44,6 @@ function filterFromLastRestart(logs, marker) {
   for (let i = lines.length - 1; i >= 0 && lastMarkerIdx === -1; i--) {
     for (const m of markers) {
       if (lines[i].includes(m)) {
-      if (lines[i].includes(marker)) {
         lastMarkerIdx = i;
         break;
       }
