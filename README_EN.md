@@ -128,7 +128,7 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 
 Then open <http://127.0.0.1:42617> in a browser and sign in with the administrator account you just created.
 
-> You can also access it by IP: set `BIND_HOST=0.0.0.0` in `.env` and run `bash deploy/03-up.sh --with-prod`. This also exposes the development environment, so only do it on a trusted network. For long-term use, follow [Domain and HTTPS](docs/DEPLOY.md).
+> You can also access it by IP: set `BIND_HOST=0.0.0.0` in `.env` (generated at install time, not part of the Git repository) and run `bash deploy/03-up.sh --with-prod`. This also exposes the development environment, so only do it on a trusted network. For long-term use, follow [Domain and HTTPS](docs/DEPLOY.md).
 
 `install.sh` can be run again at any time: an existing `.env` and your data are left untouched. Use it to upgrade or to resume an interrupted installation. Run `bash install.sh --help` for all options.
 
