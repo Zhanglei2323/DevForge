@@ -97,13 +97,13 @@ flowchart LR
 | CPU architecture | x86_64 | x86_64 | The images build for ARM64 as well, but ARM64 has not been tested |
 | CPU | 2 cores | 4 cores | |
 | Memory | 2 GB + 4 GB swap | 4 GB or more | Verified on 2 cores / 1.6 GB RAM + 4 GB swap: installation and normal operation work, but memory is fully used while images build |
-| Disk | 12 GB free | 40 GB | A full build uses about 9.3 GB in practice (4.6 GB of images + 4.7 GB of build cache); app code and data grow on top of that |
+| Disk | 12 GB free | 40 GB | For a first install, a full build uses about 9.3 GB in practice (4.6 GB of images + 4.7 GB of build cache). Once the images exist, running the installer again only needs 3 GB free; app code and data grow on top of that |
 | Docker | Docker Engine with BuildKit | Latest stable | Verified with Docker 29.10.2 |
 | Docker Compose | v2 plugin (`docker compose`) | Latest stable | Verified with v5.8.1 |
 | Network | During the build: Docker Hub, Ubuntu apt mirrors, NodeSource and the npm registry; at runtime: your model service | | See the FAQ if pulls are slow in your region |
 | Model service | A service compatible with the Anthropic Messages API (`/v1/messages`) that supports tool use | | See "Model configuration" |
 
-The installer stops with an explanation when there is no sudo access, when memory is too low (less than 1.5 GB of RAM, or less than 3 GB of swap on a small machine), or when less than 12 GB of disk space is free.
+The installer stops with an explanation when there is no sudo access, when memory is too low (less than 1.5 GB of RAM, or less than 3 GB of swap on a small machine), or when too little disk space is free (12 GB for a first install, 3 GB once the images exist).
 
 ## Quick start
 
@@ -276,7 +276,9 @@ Runtime data is not in the repository; it lives in Docker volumes:
 ## FAQ
 
 **The installer stops right away**
-Check which step it stopped at: less than 12 GB of free disk, less than 1.5 GB of RAM or not enough swap are each reported with the actual numbers. Fix it and run `bash install.sh` again.
+Check which step it stopped at: less free disk than required (12 GB for a first install), less than 1.5 GB of RAM or not enough swap are each reported with the actual numbers. Fix it and run `bash install.sh` again.
+
+If the images are already built and disk is tight, add `--skip-build` to skip the build and just start (needs 1.5 GB free).
 
 **No sudo access**
 Installing Docker and configuring swap and Nginx require root. Ask an administrator to run `sudo bash deploy/01-install-host.sh` first, then run `bash install.sh` as a regular user.

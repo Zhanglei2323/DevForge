@@ -36,7 +36,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$ROOT/.env"
 RUN_DIR="$ROOT/deploy/.run"
 DC="$ROOT/deploy/bin/dkr"
-MIN_DISK_MB=12000        # 构建过程需要的可用空间：一次完整构建实测占用约 9.3 GB（镜像 4.6 GB + 构建缓存 4.7 GB），再留出余量
+MIN_DISK_MB=12000        # 从零构建镜像需要的可用空间：一次完整构建实测占用约 9.3 GB（镜像 4.6 GB + 构建缓存 4.7 GB），再留出余量
+REBUILD_DISK_MB=3000     # 三个镜像已存在、重新构建（缓存命中）时需要的可用空间
+RUN_DISK_MB=1500         # 加 --skip-build、不构建镜像时需要的可用空间（数据卷与日志会持续增长，注意留余量）
 LOW_MEM_MB=3500          # 物理内存低于这个数（MB）时，要求有足够的 Swap
 MIN_SWAP_MB=3000
 SKIP_BUILD=0 SKIP_HOST=0 YES=0
@@ -133,8 +135,34 @@ CORES=$(nproc 2>/dev/null || echo 1)
 MEM_MB=$(awk '/^MemTotal:/{printf "%d", $2/1024}' /proc/meminfo)
 ok "物理内存 $((MEM_MB / 1024)) GB $((MEM_MB % 1024)) MB"
 AVAIL_MB=$(df -Pm "$ROOT" | awk 'NR==2{print $4}')
-[ "$AVAIL_MB" -ge "$MIN_DISK_MB" ] || die "可用磁盘空间不足：${AVAIL_MB} MB，构建镜像需要至少 ${MIN_DISK_MB} MB。请清理磁盘或换更大的数据盘"
-ok "可用磁盘 $((AVAIL_MB / 1024)) GB"
+# 磁盘门槛按这次要不要构建镜像来定。三个镜像已经装好后再执行（升级、中断后恢复）时，
+# 构建缓存命中、几乎不占新空间，不能再按“从零构建”的 12 GB 要求——否则刚好满足最低配置的机器
+# 装完一次以后就再也执行不了本脚本
+images_exist() {   # 本项目的三个镜像是否都已存在（Docker 还不可用或还没有 .env 时一律视为不存在）
+    local p
+    docker_usable || return 1
+    p=$(getenv COMPOSE_PROJECT_NAME); p=$(echo "${p:-$(basename "$ROOT")}" | tr 'A-Z' 'a-z')
+    local s
+    for s in control app-dev app-prod; do dc image inspect "${p}-${s}:latest" >/dev/null 2>&1 || return 1; done
+}
+IMAGES_HERE=0
+if [ "$SKIP_BUILD" = "1" ]; then
+    NEED_DISK_MB=$RUN_DISK_MB
+elif images_exist; then
+    NEED_DISK_MB=$REBUILD_DISK_MB; IMAGES_HERE=1
+else
+    NEED_DISK_MB=$MIN_DISK_MB
+fi
+if [ "$AVAIL_MB" -lt "$NEED_DISK_MB" ]; then
+    if [ "$IMAGES_HERE" = "1" ]; then
+        die "可用磁盘空间不足：${AVAIL_MB} MB，重新构建镜像至少需要 ${NEED_DISK_MB} MB。三个镜像都还在，不重新构建可以直接启动：加 --skip-build 重新执行本脚本；或者先清理磁盘"
+    fi
+    [ "$SKIP_BUILD" = "1" ] && die "可用磁盘空间不足：${AVAIL_MB} MB，不构建镜像、直接启动至少需要 ${NEED_DISK_MB} MB。请清理磁盘后重新执行本脚本"
+    die "可用磁盘空间不足：${AVAIL_MB} MB，构建镜像需要至少 ${NEED_DISK_MB} MB。请清理磁盘或换更大的数据盘"
+fi
+if [ "$IMAGES_HERE" = "1" ]; then ok "可用磁盘 $((AVAIL_MB / 1024)) GB（三个镜像已存在，这次重新构建命中缓存，占用很小）"
+elif [ "$SKIP_BUILD" = "1" ]; then ok "可用磁盘 $((AVAIL_MB / 1024)) GB（按 --skip-build 不构建镜像）"
+else ok "可用磁盘 $((AVAIL_MB / 1024)) GB"; fi
 for c in curl git; do command -v "$c" >/dev/null 2>&1 || die "缺少命令 $c：请先安装（Ubuntu：sudo apt-get install -y curl git）"; done
 command -v ss >/dev/null 2>&1 || die "缺少命令 ss（iproute2）：请先安装（Ubuntu：sudo apt-get install -y iproute2）"
 ok "基础命令齐全"

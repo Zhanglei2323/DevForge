@@ -97,13 +97,13 @@ flowchart LR
 | CPU 架构 | x86_64 | x86_64 | 镜像按 x86_64 和 ARM64 都能构建，但 ARM64 没有实测 |
 | CPU | 2 核 | 4 核 | |
 | 内存 | 2 GB + 4 GB Swap | 4 GB 及以上 | 实测 2 核 / 1.6 GB 内存 + 4 GB Swap 可以完成安装并正常运行，但构建镜像时内存基本用满 |
-| 磁盘 | 12 GB 可用 | 40 GB | 一次完整构建实测占用约 9.3 GB（镜像 4.6 GB + 构建缓存）；之后应用代码和数据还会继续增长 |
+| 磁盘 | 12 GB 可用 | 40 GB | 首次安装从零构建，一次完整构建实测占用约 9.3 GB（镜像 4.6 GB + 构建缓存）；之后再次执行安装脚本（镜像已存在）只需 3 GB 可用；应用代码和数据还会继续增长 |
 | Docker | Docker Engine（含 BuildKit） | 最新稳定版 | 实测 Docker 29.10.2 |
 | Docker Compose | v2 插件（`docker compose` 命令） | 最新稳定版 | 实测 v5.8.1 |
 | 网络 | 构建时能访问 Docker Hub、Ubuntu 软件源、NodeSource、npm 仓库；运行时能访问模型服务 | | 国内服务器拉取缓慢时见「常见问题」 |
 | 模型服务 | 兼容 Anthropic Messages API（`/v1/messages`）并支持工具调用的模型服务 | | 见「模型配置」 |
 
-没有 sudo 权限、内存不足（物理内存小于 1.5 GB，或内存较小时 Swap 不足 3 GB）、或磁盘可用空间不足 12 GB 时，安装脚本会停下并说明原因。
+没有 sudo 权限、内存不足（物理内存小于 1.5 GB，或内存较小时 Swap 不足 3 GB）、或磁盘可用空间不足（首次安装 12 GB，镜像已存在后再次执行 3 GB）时，安装脚本会停下并说明原因。
 
 ## 快速开始
 
@@ -276,7 +276,9 @@ DevForge/
 ## 常见问题
 
 **安装脚本一开始就停下了**
-看停在哪一步：磁盘可用空间不足 12 GB、物理内存不足 1.5 GB、Swap 不够，都会给出具体数值。修复后直接重新执行 `bash install.sh`。
+看停在哪一步：磁盘可用空间不足（首次安装需要 12 GB）、物理内存不足 1.5 GB、Swap 不够，都会给出具体数值。修复后直接重新执行 `bash install.sh`。
+
+镜像已经装好、只是磁盘紧张时，可以加 `--skip-build` 跳过构建直接启动（需要 1.5 GB 可用）。
 
 **没有 sudo 权限**
 安装 Docker、配置 Swap 和 Nginx 需要 root。请让管理员先执行 `sudo bash deploy/01-install-host.sh`，再由普通用户执行 `bash install.sh`。
