@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  串行构建 Self-System 镜像
+#  串行构建 DevForge 镜像
 #
 #  用法：bash deploy/02-build.sh            # 依次构建 control → app-dev → app-prod
 #

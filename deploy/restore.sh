@@ -46,7 +46,7 @@ else
     echo "提示：备份目录里没有 SHA256SUMS，跳过校验和检查" >&2
 fi
 
-echo "恢复 Self-System 数据卷 ← $BACKUP"
+echo "恢复 DevForge 数据卷 ← $BACKUP"
 echo "  目标数据卷前缀: ${PROJECT}_"
 bad=0
 for v in $VOLUMES; do

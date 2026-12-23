@@ -286,7 +286,7 @@ async function doExport(exportId, conversationId, page, buildDir, containerName,
   // 6. Docker run
   let networkName = '';
   try {
-    const inspectJson = execSync(`docker inspect digital-avatar-control`, { encoding: 'utf8' });
+    const inspectJson = execSync(`docker inspect ${process.env.CONTROL_CONTAINER_NAME || 'digital-avatar-control'}`, { encoding: 'utf8' });
     networkName = Object.keys(JSON.parse(inspectJson)[0].NetworkSettings.Networks)[0] || '';
   } catch {}
   const networkFlag = networkName ? `--network ${networkName}` : '';
@@ -608,7 +608,7 @@ async function doSync(id, conversationId, row, buildDir, containerName, imageNam
   // 用原来的配置启动新容器
   let networkName = '';
   try {
-    const inspectJson = execSync(`docker inspect digital-avatar-control`, { encoding: 'utf8' });
+    const inspectJson = execSync(`docker inspect ${process.env.CONTROL_CONTAINER_NAME || 'digital-avatar-control'}`, { encoding: 'utf8' });
     networkName = Object.keys(JSON.parse(inspectJson)[0].NetworkSettings.Networks)[0] || '';
   } catch {}
   const networkFlag = networkName ? `--network ${networkName}` : '';
@@ -769,7 +769,7 @@ async function doRetry(id, conversationId, row, buildDir, containerName, imageNa
 
   let networkName = '';
   try {
-    const inspectJson = execSync(`docker inspect digital-avatar-control`, { encoding: 'utf8' });
+    const inspectJson = execSync(`docker inspect ${process.env.CONTROL_CONTAINER_NAME || 'digital-avatar-control'}`, { encoding: 'utf8' });
     networkName = Object.keys(JSON.parse(inspectJson)[0].NetworkSettings.Networks)[0] || '';
   } catch {}
   const networkFlag = networkName ? `--network ${networkName}` : '';

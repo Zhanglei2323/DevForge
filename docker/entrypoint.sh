@@ -8,7 +8,7 @@ export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 
 echo "=========================================="
-echo "  Digital Avatar - 控制容器"
+echo "  DevForge - 控制容器"
 echo "=========================================="
 
 # ---- 配置 Claude Code ----

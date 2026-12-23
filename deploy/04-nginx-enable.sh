@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  启用 / 停用 Self-System 的 Nginx 反向代理站点（系统 Nginx）
+#  启用 / 停用 DevForge 的 Nginx 反向代理站点（系统 Nginx）
 #
 #  用法（在服务器终端中执行；需要 sudo 的两种操作按提示在终端里输入密码，密码只输入到终端）：
 #      bash deploy/04-nginx-enable.sh --check            # 预检，不需要 root，不改任何东西
@@ -69,7 +69,7 @@ includes_sites_enabled() { grep -rqE 'include\s+(/etc/nginx/sites-enabled/\*|/et
 
 precheck() {
     local bad=0 p
-    echo "=== Self-System Nginx 站点预检（只读）==="
+    echo "=== DevForge Nginx 站点预检（只读）==="
     if [ -x "$NGINX_BIN" ]; then echo "  nginx 可执行文件: $NGINX_BIN（$(nginx -v 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')）"; else echo "  未安装 nginx（先执行 deploy/01-install-host.sh）" >&2; return 1; fi
     [ -f "$TEMPLATE" ] || { echo "  缺少模板 $TEMPLATE" >&2; return 1; }
     [ -f "$ROOT/.env" ] || { echo "  缺少 $ROOT/.env" >&2; return 1; }

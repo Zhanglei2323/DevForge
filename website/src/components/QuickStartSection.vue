@@ -3,7 +3,7 @@
     <div class="max-w-3xl mx-auto">
       <h2 class="text-3xl font-bold text-ink-900 text-center mb-4">快速开始</h2>
       <p class="text-ink-500 text-center mb-14">
-        三步启动你的数字分身
+        一台 Ubuntu 24.04 服务器，三条命令
       </p>
 
       <div class="space-y-8">
@@ -49,25 +49,23 @@
 <script setup>
 const steps = [
   {
-    title: '克隆并配置',
-    code: `git clone https://github.com/MaskerPRC/self-system.git
-cd self-system
-cp .env.example .env
-# 编辑 .env 填入 Supabase 和 AI 模型 API Key`,
+    title: '克隆仓库',
+    code: `git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
+cd DevForge`,
   },
   {
-    title: '初始化数据库',
-    code: `# 在 Supabase 中执行 supabase/schema.sql`,
+    title: '一键安装（自动安装 Docker、构建镜像、启动服务）',
+    code: `bash install.sh`,
   },
   {
-    title: 'Docker 部署',
-    code: `docker compose up -d --build`,
+    title: '在自己的电脑上建立端口转发，然后用浏览器打开',
+    code: `ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:53780 用户名@服务器地址`,
   },
 ]
 
 const ports = [
-  { name: '控制面板', port: '42617', url: 'http://localhost:42617' },
-  { name: '应用前端', port: '53781', url: 'http://localhost:53781' },
-  { name: '应用 API', port: '53783', url: 'http://localhost:53783' },
+  { name: '控制台', port: '42617', url: 'http://127.0.0.1:42617' },
+  { name: '应用（开发环境）', port: '53781', url: 'http://127.0.0.1:53781' },
+  { name: '应用（生产环境）', port: '53780', url: 'http://127.0.0.1:53780' },
 ]
 </script>

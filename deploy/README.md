@@ -1,11 +1,14 @@
 # 部署脚本
 
-在一台 Ubuntu 24.04 服务器上以 Docker 方式部署 Self-System。按顺序执行；
+在一台 Ubuntu 24.04 服务器上以 Docker 方式部署 DevForge。
+
+**一般不需要手动走下面的步骤**：仓库根目录的 `bash install.sh` 会按顺序完成第 0–3 步（生成 `.env`、按需调用第 1 步、构建、启动、
+验证登录），重复执行就是升级或修复；卸载用 `deploy/uninstall.sh`。下面是每个脚本各自的说明，供手动部署、排障和启用公网访问时查阅。
 标 **sudo** 的脚本需要 root，请由管理员在终端中运行并在终端里输入密码（密码不要写入任何文件）。
 
 | 步骤 | 命令 | 作用 | 权限 |
 |---|---|---|---|
-| 0 | `cp .env.example .env`，填写鉴权 | 本机配置，含密钥，已被 Git 和 Docker 构建上下文排除。密码可用 `openssl rand -base64 18` 生成；保留示例账号会被 `03-up.sh` 拒绝 | — |
+| 0 | `cp .env.example .env`，填写管理员账号、密码和内部令牌（`install.sh` 会自动生成） | 本机配置，含密钥，已被 Git 和 Docker 构建上下文排除。密码可用 `openssl rand -base64 18` 生成；账号或密码留空、或保留示例值，会被 `03-up.sh` 拒绝 | — |
 | 1 | `sudo bash deploy/01-install-host.sh` | Docker Engine + Compose、Nginx、4 GB Swap、docker 组 | sudo |
 | 2 | `bash deploy/02-build.sh` | 串行构建 control / app-dev / app-prod 镜像 | docker 组 |
 | 3 | `bash deploy/03-up.sh [--with-prod]` | 按 app-dev → control → app-prod 的顺序启动 | docker 组 |
@@ -74,19 +77,25 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 | 模式 | 模板 | 监听 | 适用 |
 |---|---|---|---|
 | 回环 | `nginx/self-system.conf`（由 `nginx/render.sh` 渲染） | `127.0.0.1:8080/8081/8082` | 测试与日常使用，外部访问经 SSH 端口转发；Docker 直连端口同时保留 |
-| 公网 | `nginx/public-sites.conf.example` | `80/443`，按域名分流 | 对外开放；原生 Nginx 或宝塔面板，步骤见文件末尾 |
+| 公网 | `nginx/self-system-public.conf`（由 `nginx/render-public.sh` 渲染，`05-public-https-enable.sh` 启用） | `80/443`，按三个域名分流 | 正式上线：HTTPS 证书、自动续期、控制台登录后访问开发环境，见下面「公网访问」一节。旧的 `nginx/public-sites.conf.example` 只是示例，不再推荐 |
+
+两种模式并存：回环站点与公网站点各自独立，互不影响。
 
 两种模式都在代理层拦截了未登录的 Shell 调试接口（`/shell-debug-ws`、`/api/shell/debug/register`、`heartbeat`、`machines`），
 并隐藏 Nginx 版本号与后端的 `X-Powered-By` 响应头。
 代理规则没有覆盖 `/api/shell/debug/bridge.js`；自 TASK-04B 起这些接口与调试中继在后端也要求登录（未登录返回 401），
 代理层的拦截只是多一层防护。
-回环模式下还会把 `/api/config` 返回的应用预览地址改写为 Nginx 端口，使 iframe 预览也经过代理；
-公网模式改为直接设置 `.env` 的 `APP_EXTERNAL_URL`。
+回环模式会把 `/api/config` 返回的应用预览地址改写为 Nginx 端口；公网模式把这两个地址改写为正式域名
+（`https://<开发环境域名>`、`https://<生产环境域名>`）。两种改写都在代理层完成，`.env` 的 `APP_EXTERNAL_URL` 保持回环地址不变，
+所以 SSH 转发访问与公网访问可以并存，改域名也不需要重建容器。
 
 ## 其他文件
 
 - `nginx/render.sh`：渲染站点模板（试跑与正式启用共用同一份渲染逻辑）。
 - `backup.sh` / `restore.sh`：数据卷的备份与恢复（迁移、重大操作前留底）。
+- `uninstall.sh`：卸载。默认只删除容器并保留数据卷；`--images` 连镜像一起删；`--purge` 连数据卷一起删（要输入项目名确认）。
+- `tests/fresh_install_test.py`：全新安装功能验证——对刚装好、没有数据的实例，从登录、配置模型、创建项目，到执行 AI 任务、发布、回退走一遍。
+- `tests/via_domain.py`：让现有的回归脚本经正式域名运行（自动带上开发环境的授权）。
 - `tests/nginx_checks.py`：Nginx 专项检查（根路径 WebSocket 长连接、HMR、调试接口拦截、缓存头、上传体积、iframe、版本与框架标识、延迟）。
 - `tests/model_test.py`：模型链路对照测试（对话、流式输出、工具调用、会话恢复、创建与修改应用），同一组任务分别走直连与 Nginx。
 - `tests/server_unit_test.sh`（含 `server_unit_test.mjs`）：服务端单元测试——文本块拼接、任务进程回收、应用验证结果、重启互斥、页面口令不外泄。在 control 镜像的一次性容器里执行，不碰真实数据。
@@ -97,7 +106,7 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 - `KNOWN-ISSUES.md`：原始项目里已存在的问题，以及 TASK-04B 期间新发现、尚未修改的问题（现象、复现、缓解、最小修复方向）。
 - `bin/dkr`：当前会话早于加入 docker 组时，以 docker 组身份执行 docker。
 - `bin/resource-monitor.sh`、`bin/oom-watch.sh`：资源采样与 OOM 事件记录。
-- `tests/git-secret-scan.py`：提交前扫描 Git 暂存区的敏感信息（先运行 `--selftest`）。
+- `tests/git-secret-scan.py`：提交前扫描敏感信息：`index` 暂存区、`head` 当前提交、`history` 全部分支与标签可达的历史（先运行 `--selftest`）。
 - `tests/regen-check.sh`：验证未入库的构建产物可以由源码重新生成。
 - `tests/security_test.py`、`tests/security-lab.sh`、`tests/markdown_xss_test.sh`（含 `markdown_xss_test.mjs`、`frontend_bundle_test.mjs`、`frontend_behavior_test.mjs`、`frontend_harness.mjs`）、`tests/chat_stream_test.py`、`tests/skill_chat_test.py`：安全回归测试，见「安全回归测试」一节。
 
@@ -290,6 +299,83 @@ docker run --rm --network none --entrypoint sh self-system-control:latest \
 部署之后核对运行中的容器：`DIST_SUMS=deploy/.run/dist-sums-task06.txt bash deploy/tests/deploy_verify.sh`
 （清单按「稳定性回归测试」一节的命令从 `self-system-control:latest` 重新生成）。
 回滚点是镜像标签 `:task-05`（控制台、应用开发、应用生产三个镜像都有），见 `reports/TASK-06-UI-ACCEPTANCE.md`。
+
+## 公网访问（TASK-08：域名 + HTTPS）
+
+三个域名都指向本机，各自的访问要求：
+
+| 入口 | 域名（`.env`） | 访问要求 |
+|---|---|---|
+| 控制台 | `PUBLIC_DOMAIN_CONTROL` | 控制台账号密码登录（原有鉴权不变） |
+| 开发环境 | `PUBLIC_DOMAIN_APP_DEV` | 需要控制台登录；从控制台打开时自动授权，不用再输密码 |
+| 生产环境 | `PUBLIC_DOMAIN_APP_PROD` | 公开；应用按自己的需要设置登录。后端接口没有鉴权的应用（目前是 `/todo-list`）单独要求控制台登录 |
+
+启用与维护（都需要 sudo，在服务器终端里输入密码）：
+
+```bash
+bash deploy/05-public-https-enable.sh --check            # 只读预检
+sudo bash deploy/05-public-https-enable.sh               # 安装 Certbot → 申请证书 → 安装站点 → nginx -t → 平滑重载 → 续期模拟测试
+sudo bash deploy/05-public-https-enable.sh --reapply     # 模板或 .env 里的域名、端口更新后重新套用站点（不碰证书）；同时输出验收信息与日志副本
+sudo bash deploy/05-public-https-enable.sh --logs        # 把 Nginx 日志另存到 deploy/.run/ 供普通用户查看
+sudo bash deploy/05-public-https-enable.sh --disable     # 回滚：停用公网站点（回环站点、SSH 转发不受影响；证书保留）
+```
+
+- 证书：三个域名共用一张 Let's Encrypt 证书（`/etc/letsencrypt/live/<控制台域名>/`），Certbot 每天检查两次、到期前 30 天内续期，
+  续期后自动重载 Nginx（`/etc/letsencrypt/renewal-hooks/deploy/nginx-reload.sh`）。HTTP 只保留 `/.well-known/acme-challenge/`，其余 301 到 HTTPS。
+- 只允许 TLS 1.2 / 1.3；不发 HSTS；未知域名和直接用 IP 访问会被直接断开，不会落到控制台或内部服务上。
+- Docker 端口（42617、53780–53783）仍然只监听 127.0.0.1。Nginx 站点里 `Host`、`X-Forwarded-*` 全部写死，客户端带来的会被覆盖。
+- 控制台登录 Cookie 经 HTTPS 访问时由 Nginx 补上 `Secure`（`proxy_cookie_flags`）；登录接口按来源 IP 限速（每分钟 10 次，突发 6 次）。
+- 改了站点模板或 `.env` 里的域名、端口之后，执行 `--reapply`：先把当前的站点文件备份到 `backups/task08-public-https-<时间>/`，再重新渲染、
+  `nginx -t`、平滑重载；新配置没有通过 `nginx -t` 时自动换回原来那一份。重新执行不带参数的启用命令也可以（证书还有效时不会重新申请）。
+- 站点里某个 `location` 自己写了 `proxy_hide_header` 或 `proxy_set_header` 之后，就不再继承站点级的同名指令，需要的要在这个 `location` 里重复写
+  （`/assets/` 两处就是为了改缓存头而重写了 `proxy_hide_header` 的例子）。
+- 申请证书之前脚本会逐层核对，哪一层失败就报哪一层，并给出 HTTP 状态码、curl 退出码和原因：
+  ① 重载后等 80 端口真正开始监听（重载是异步的）；② 本机回环自检——连 127.0.0.1、Host 分别用三个域名取验证文件；
+  ③ 经公网地址自测——从本机连自己的公网 IP（云网络不一定允许，不通过时会询问是否继续）；④ 先用 Let's Encrypt 测试环境做一次真实的
+  HTTP-01 验证（不占正式证书的失败次数）；⑤ 正式申请。前四层任何一层失败都不会申请正式证书。
+  自检或测试环境验证失败时，只含验证路径的 HTTP 配置会保留，方便用浏览器核对；用 `--disable` 撤掉。
+
+**开发环境怎么做到“登录控制台后自动授权”**（实现在 `control/server/modules/dev-access.js`、`routes/dev-access.routes.js`，挂在 `routes/page-access.routes.js` 上；没有改动原有的鉴权代码和 WebSocket 协议）：
+
+1. 未授权地访问开发环境（或 `/todo-list`）→ Nginx 把请求 302 到 `https://<控制台>/__devforge/entry-dev/<原路径>`（`/todo-list` 是 `entry-prod`），原路径和查询串都带着。
+2. 控制台已登录 → 签发一个 60 秒内有效、只能用一次的令牌，302 到 `https://<应用域名>/__devforge/auth/<原路径>?devforge_token=…`；未登录 → 回到控制台首页（登录页）。
+3. 应用域名核对令牌，发一个 HttpOnly、Secure、不带 Domain 的 Cookie（`devforge_access`，只属于这个主机名），302 回原路径。
+4. 之后每个请求（包括 Vite HMR 的 WebSocket 握手）由 Nginx 用 `auth_request` 调控制台的 `/__devforge/check` 核对这个 Cookie。
+
+所以控制台的登录 Cookie 从不发给应用；应用主机名上的授权最长 12 小时，并且只在签发它的那次控制台登录有效期间有用（退出登录、登录过期、控制服务重启后自动失效，再访问时会重新走上面的跳转）。开发环境和生产环境上的授权互相不能通用。从控制台里点开应用、或在画板 / 可视化编辑的 iframe 里加载应用，都会自动完成这几跳。
+
+这类应用要补上后端鉴权之后，把 `deploy/nginx/self-system-public.conf` 里对应的 `location` 段删掉、重新执行启用命令即可对公开放。
+
+免 sudo 的验证工具：
+
+```bash
+bash deploy/tests/nginx-public-dryrun.sh start     # 用同一个模板起一个私有实例（18080 / 18443，自签证书）
+python3 -I -B deploy/tests/nginx_public_checks.py --resolve-to 127.0.0.1 --insecure --https-port 18443 --http-port 18080
+bash deploy/tests/nginx-public-dryrun.sh stop
+bash deploy/tests/dev_access_unit_test.sh          # 授权模块的单元测试（control 镜像的一次性容器里）
+# 正式上线后（专项检查：跳转、证书、鉴权、授权流程、长连接、登录限速、可视化编辑的 iframe 与页面资源）：
+python3 -I -B deploy/tests/nginx_public_checks.py --resolve-to 127.0.0.1            # 经本机的 Nginx
+python3 -I -B deploy/tests/nginx_public_checks.py --resolve-to <服务器公网 IP>       # 经公网地址（延迟数字含公网往返）
+# 现有的回归脚本经正式域名运行（脚本会自动带上开发环境的授权；放最后会让本机登录在一分钟内被限速）：
+python3 -I -B deploy/tests/via_domain.py deploy/tests/selfsystem_test.py --label 公网域名 \
+    --control https://console.example.com --app https://dev.example.com --app-prod https://app.example.com   # 换成 .env 里的域名
+python3 -I -B deploy/tests/via_domain.py deploy/tests/security_test.py --control https://console.example.com --via-proxy
+python3 -I -B deploy/tests/history_resume_test.py --label 公网域名 --control https://console.example.com   # 多轮会话与刷新后恢复（真实模型；临时对话，测完即删）
+```
+
+经 Nginx 运行 `security_test.py` 时，URL 路径段里的越界写法会被 Nginx 规范化，这些用例按设计只在直连时验证（`--via-proxy` 会标为跳过）；
+“控制台账号不能用来登录应用”“页面访问密码在 DEV / PROD 上生效”的实测在 `task05_real_test.py` 的 `access` 部分（用一条临时页面记录，测完即删），
+可以用 `--skip migrated,apitest,clitest,isolation,resume,boundary,visual,publish,search,cleanup` 只跑这一部分，并把它经 `via_domain.py` 运行。
+
+控制镜像要带上这两个新文件才具备授权接口（镜像里没有时启用脚本会拒绝启用公网站点）。已有实例升级时，在上一版镜像之上叠加文件即可，不需要完整重建：
+
+```bash
+# 1) 先给上一版打回滚标签，再构建、切换
+docker tag self-system-control:latest self-system-control:<上一版标签>
+#    构建上下文只放 Dockerfile 和 control/server 下的三个文件（COPY --chown=claude:claude ...），FROM 上一版标签
+docker build -t self-system-control:task-08 <上下文目录> && docker tag self-system-control:task-08 self-system-control:latest
+docker compose --env-file .env up -d --no-build control      # 会重启控制服务（约 15 秒），进行中的任务会被打断
+```
 
 ## Claude Code CLI 版本
 

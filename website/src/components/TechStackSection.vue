@@ -28,8 +28,8 @@ const stack = [
   { icon: '🟩', name: 'Node.js 20', desc: '后端运行时', bg: '#f0fdf4' },
   { icon: '🚂', name: 'Express.js', desc: '后端框架', bg: '#f5f5f4' },
   { icon: '🔌', name: 'WebSocket', desc: '实时通信', bg: '#fdf4ff' },
-  { icon: '🐘', name: 'Supabase', desc: 'PostgreSQL 数据库', bg: '#f0fdf4' },
+  { icon: '🗄️', name: 'SQLite', desc: '内置数据库，无需外部服务', bg: '#f0fdf4' },
   { icon: '🐳', name: 'Docker', desc: '容器化部署', bg: '#eff6ff' },
-  { icon: '🤖', name: '多模型 AI', desc: 'GLM / MiniMax / Qwen', bg: '#fff7ed' },
+  { icon: '🤖', name: '多模型 AI', desc: 'Anthropic 兼容 / Qwen / MiniMax / 智谱', bg: '#fff7ed' },
 ]
 </script>

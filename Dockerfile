@@ -62,16 +62,17 @@ ENV CI=true
 
 WORKDIR /app
 
-# ---- 复制控制项目 package.json，利用缓存 ----
-COPY control/server/package.json /app/control/server/package.json
-COPY control/frontend/package.json /app/control/frontend/package.json
+# ---- 复制控制项目的 package.json 与锁文件（这两类文件没变时，下面一层依赖安装直接用缓存）----
+# 依赖版本由 pnpm-lock.yaml 锁定：--frozen-lockfile 下锁文件与 package.json 对不上会直接报错，而不是悄悄装别的版本
+COPY control/server/package.json control/server/pnpm-lock.yaml /app/control/server/
+COPY control/frontend/package.json control/frontend/pnpm-lock.yaml /app/control/frontend/
 
 # ---- 预下载 node-gyp 所需的 Node.js headers ----
 RUN npx node-gyp install
 
 # ---- 安装控制项目依赖 ----
-RUN cd /app/control/server && pnpm install && \
-    cd /app/control/frontend && pnpm install
+RUN cd /app/control/server && pnpm install --frozen-lockfile && \
+    cd /app/control/frontend && pnpm install --frozen-lockfile
 
 # ---- 复制控制项目源码 ----
 COPY control/ /app/control/

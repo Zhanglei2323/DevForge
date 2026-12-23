@@ -10,3 +10,13 @@ ref/
 .env
 .env.*
 !.env.example
+# 运行数据、备份、测试与文档不参与镜像构建（镜像只需要 control/、app/、docker/ 和 .env.example）。
+# 装好的服务器上 backups/ 与 deploy/.run/ 会越来越大，且备份里含密钥，不能进入构建上下文
+backups
+data
+deploy/.run
+deploy/tests
+docs
+specs
+website
+shell

@@ -2,7 +2,7 @@
   <div class="login-page">
     <div class="login-card">
       <h1 class="title">Self Shell</h1>
-      <p class="subtitle">连接到你的 self-system</p>
+      <p class="subtitle">连接到你的 DevForge</p>
 
       <form @submit.prevent="handleLogin" class="form">
         <div class="field">

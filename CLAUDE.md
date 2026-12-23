@@ -102,7 +102,7 @@ To check whether embeddings exist, inspect `.gitnexus/meta.json` — the `stats.
 <!-- gitnexus:end -->
 
 <!-- self-system-next:start -->
-# Self-System Next — 项目长期规则
+# DevForge（仓库名 self-system-next）— 项目长期规则
 
 > 本区块由 TASK-01 追加；上方 GitNexus 区块为原始项目内容，原样保留。
 

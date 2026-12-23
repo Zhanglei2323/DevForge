@@ -4,6 +4,7 @@ import {
   hasValidInternalToken, isInternalTokenConfigured
 } from '../modules/page-access.js';
 import { isSafeId } from '../helpers/safe-path.js';
+import devAccessRoutes from './dev-access.routes.js';
 
 /**
  * 平台页面访问密码接口（TASK-05）。
@@ -74,5 +75,8 @@ router.post('/api/app-access/verify', (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
+
+// 公网域名下的应用访问授权（TASK-08）：入口跳转、一次性令牌换 Cookie、auth_request 核对。挂在这里而不是改 index.js
+router.use(devAccessRoutes);
 
 export default router;

@@ -57,7 +57,7 @@ class Pump:
         self.base, self.cookie, self.log, self.ws, self.connected = base, cookie, [], None, {}
 
     def connect(self):
-        self.ws = WebSocket(self.base.replace('http://', 'ws://') + '/', cookie=self.cookie, origin=self.base, timeout=15)
+        self.ws = WebSocket(self.base.replace('http://', 'ws://').replace('https://', 'wss://') + '/', cookie=self.cookie, origin=self.base, timeout=15)
         self.ws.connect()
         got = self.ws.wait_json(lambda o: o.get('type') == 'connected', timeout=10)
         self.connected = got[0] if isinstance(got, tuple) else got      # 服务端在连接建立时发来的当前状态

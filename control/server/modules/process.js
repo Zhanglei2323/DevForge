@@ -7,11 +7,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // 容器名称
 const APP_CONTAINER = process.env.APP_CONTAINER_NAME || 'digital-avatar-app-dev';
 const APP_PROD_CONTAINER = process.env.APP_PROD_CONTAINER_NAME || 'digital-avatar-app-prod';
-const CONTROL_CONTAINER = 'digital-avatar-control';
+const CONTROL_CONTAINER = process.env.CONTROL_CONTAINER_NAME || 'digital-avatar-control';
 
-// 日志过滤标记
-const APP_MARKER = 'Digital Avatar - 应用容器';
-const CONTROL_MARKER = 'Digital Avatar - 控制容器';
+// 日志过滤标记：与各容器启动脚本打印的横幅一致。升级前启动的容器，日志里的横幅还是旧名称（Digital Avatar），一并识别
+const APP_MARKERS = ['DevForge - 应用容器', 'Digital Avatar - 应用容器'];
+const CONTROL_MARKERS = ['DevForge - 控制容器', 'Digital Avatar - 控制容器'];
 
 let isStarting = false;
 let isStopping = false;
@@ -35,13 +35,15 @@ function dockerExec(command) {
 /**
  * 从日志中截取最后一次重启后的内容
  */
-function filterFromLastRestart(logs, marker) {
+function filterFromLastRestart(logs, markers) {
   const lines = logs.split('\n');
   let lastMarkerIdx = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i].includes(marker)) {
-      lastMarkerIdx = i;
-      break;
+  for (let i = lines.length - 1; i >= 0 && lastMarkerIdx === -1; i--) {
+    for (const marker of markers) {
+      if (lines[i].includes(marker)) {
+        lastMarkerIdx = i;
+        break;
+      }
     }
   }
   if (lastMarkerIdx === -1) return logs;
@@ -133,7 +135,7 @@ export async function checkAppServices() {
 export async function getAppLogs(tail = 200) {
   try {
     const logs = await dockerExec(`docker logs --tail ${tail} ${APP_CONTAINER} 2>&1`);
-    return filterFromLastRestart(logs, APP_MARKER);
+    return filterFromLastRestart(logs, APP_MARKERS);
   } catch {
     return '';
   }
@@ -157,7 +159,7 @@ export async function getAppLogsSince(sinceSeconds = 5) {
 export async function getControlLogs(tail = 200) {
   try {
     const logs = await dockerExec(`docker logs --tail ${tail} ${CONTROL_CONTAINER} 2>&1`);
-    return filterFromLastRestart(logs, CONTROL_MARKER);
+    return filterFromLastRestart(logs, CONTROL_MARKERS);
   } catch {
     return '';
   }

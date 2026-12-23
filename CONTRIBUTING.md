@@ -1,6 +1,6 @@
-# Contributing to Self-System
+# Contributing to DevForge
 
-感谢你对 Self-System 的关注！这个项目有一些独特之处——它的应用代码主要由 AI 生成，因此贡献方式与传统开源项目有所不同。
+感谢你对 DevForge 的关注！这个项目有一些独特之处——它的应用代码主要由 AI 生成，因此贡献方式与传统开源项目有所不同。
 
 ## 贡献方式
 
@@ -40,8 +40,8 @@ description: 简短描述这个技能做什么
 
 ```bash
 # 克隆项目
-git clone https://github.com/your-username/self-system.git
-cd self-system
+git clone https://github.com/<你的账号>/self-system-next.git DevForge
+cd DevForge
 
 # 安装依赖
 pnpm install

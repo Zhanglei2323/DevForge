@@ -4,6 +4,7 @@
 用法:
   python3 -I git-secret-scan.py <repo> index   扫描暂存区（git ls-files -s 对应的 blob 内容）
   python3 -I git-secret-scan.py <repo> head    扫描 HEAD 提交的树
+  python3 -I git-secret-scan.py <repo> history 扫描全部分支与标签可达历史上的每一个文件版本（分享仓库之前用）
 
 退出码: 0 = 无可疑项；2 = 存在需人工复核的可疑项；1 = 执行错误。
 自检: python3 -I git-secret-scan.py --selftest   （用伪造样例验证各规则会触发）
@@ -209,6 +210,16 @@ def git(repo, args):
 
 def list_blobs(repo, target):
     """返回 [(path, blob_sha, mode)]"""
+    if target == 'history':
+        # 所有引用可达的全部对象：同一个文件在历史上每个版本各算一项（路径 + blob），去重后逐个读内容
+        res, seen = [], set()
+        for line in git(repo, ['rev-list', '--objects', '--all']).decode('utf-8', 'replace').split('\n'):
+            sha, _, path = line.partition(' ')
+            if not path or (path, sha) in seen:
+                continue
+            seen.add((path, sha))
+            res.append((path, sha, '100644'))
+        return res
     if target == 'index':
         out = git(repo, ['ls-files', '-s', '-z']).decode().split('\0')
     else:
@@ -319,7 +330,7 @@ def main():
         return selftest()
     ap = argparse.ArgumentParser()
     ap.add_argument('repo')
-    ap.add_argument('target', choices=['index', 'head'])
+    ap.add_argument('target', choices=['index', 'head', 'history'])
     ap.add_argument('--all', action='store_true', help='打印全部低风险项（默认最多 30 条）')
     a = ap.parse_args()
     repo = os.path.abspath(a.repo)
@@ -332,7 +343,9 @@ def main():
         cats[item[2].split(':')[0]] = cats.get(item[2].split(':')[0], 0) + 1
         (findings if suspect else notes).append(item)
 
-    print('扫描对象: %s，文件数: %d' % ('暂存区' if a.target == 'index' else 'HEAD 提交', len(entries)))
+    print('扫描对象: %s，文件数: %d（其中历史上已删除、现在不在 HEAD 里的: %d）' % (
+        {'index': '暂存区', 'head': 'HEAD 提交', 'history': '全部分支与标签可达的历史'}[a.target], len(entries),
+        len({p for p, _, _ in entries} - set(git(repo, ['ls-tree', '-r', '--name-only', '-z', 'HEAD']).decode('utf-8', 'replace').split('\0'))) if a.target == 'history' else 0))
 
     # 0) 必须存在的文件
     for r in REQUIRED:
@@ -347,7 +360,7 @@ def main():
             findings.append((path, '-', '不应入库的目录'))
         if CLAUDE_RUNTIME_RE.search(path):
             findings.append((path, '-', 'Claude Code 运行时文件'))
-        if mode not in ('100644', '100755'):
+        if mode not in ('100644', '100755') and a.target != 'history':
             findings.append((path, '-', '异常文件模式: ' + mode))
 
     # 2) 内容

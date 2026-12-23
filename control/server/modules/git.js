@@ -9,8 +9,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_DIR = resolve(__dirname, '../../../app');
 const GIT_CONFIG_PATH = resolve(__dirname, '../../../.claude/git-config.json');
 
-const GIT_USER_NAME = process.env.GIT_USER_NAME || 'Digital Avatar Bot';
-const GIT_USER_EMAIL = process.env.GIT_USER_EMAIL || 'bot@digital-avatar.local';
+const GIT_USER_NAME = process.env.GIT_USER_NAME || 'DevForge Bot';
+const GIT_USER_EMAIL = process.env.GIT_USER_EMAIL || 'bot@devforge.local';
 const GIT_AUTO_PUSH = process.env.GIT_AUTO_PUSH === 'true';
 
 // 运行时远程配置（优先持久化文件，回退到环境变量）

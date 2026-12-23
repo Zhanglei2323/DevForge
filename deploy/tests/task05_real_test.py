@@ -573,6 +573,21 @@ class Real:
                 checks['经 Nginx 访问 PROD：拦截、错误密码被拒、正确密码放行，与直连一致'] = (
                     n_page.status == 401 and '需要访问密码' in self.text(n_page) and n_wrong.status == 401 and n_right.status == 303
                     and 'httponly' in n_right.header('set-cookie').lower() and n_open.status == 200)
+                if self.a.nginx_app_prod.startswith('https://'):
+                    # HTTPS 入口（TASK-08）：应用端按 X-Forwarded-Proto 判断，凭证 Cookie 必须带 Secure
+                    checks['经 HTTPS 入口访问 PROD：凭证 Cookie 带 Secure'] = 'secure' in n_right.header('set-cookie').lower()
+            if self.nginx() and self.a.nginx_app.startswith('https://'):
+                # 开发环境经 HTTPS 入口（TASK-08）：闸门由前端调用状态接口执行；这里直接调同一个接口
+                nd = Client(self.a.nginx_app.rstrip('/'), timeout=30)
+                n_dev_before = self.J(nd.get('/api/page-access/status?route=%s' % ACCESS_ROUTE, use_cookies=False))
+                n_dev_verify = nd.post('/api/page-access/verify', json_body={'route': ACCESS_ROUTE, 'password': pwd}, use_cookies=False)
+                n_flags = n_dev_verify.header('set-cookie').lower()
+                n_dev_after = self.J(nd.get('/api/page-access/status?route=%s' % ACCESS_ROUTE))     # 带着刚下发的凭证再问一次
+                checks['经 HTTPS 入口访问 DEV：状态接口报告受保护，校验通过后已放行，凭证 Cookie 带 HttpOnly、SameSite=Lax、Secure'] = (
+                    n_dev_before.get('protected') is True and n_dev_before.get('authenticated') is False
+                    and n_dev_verify.status == 200 and self.J(n_dev_verify).get('success') is True
+                    and all(x in n_flags for x in ('httponly', 'samesite=lax', 'secure'))
+                    and n_dev_after.get('protected') is True and n_dev_after.get('authenticated') is True)
             # 升级前依靠控制台登录保护的应用：锁定，直到在控制台明确处理
             self.page_db('legacy', page_id, ACCESS_ROUTE)
             fresh = Client(self.a.app_prod.rstrip('/'), timeout=30)

@@ -240,7 +240,7 @@ class Suite:
 
         self.check('auth/public-endpoints', public_endpoints)
 
-        ws_url = a.control.replace('http://', 'ws://') + '/'
+        ws_url = a.control.replace('http://', 'ws://').replace('https://', 'wss://') + '/'
 
         def root_ws():
             ws = WebSocket(ws_url, cookie=self.cookie, origin=a.control)
@@ -269,7 +269,7 @@ class Suite:
         # ---- S9 收尾（TASK-06）：同一个站点下的其他来源（例如应用页面的端口）带着登录 Cookie 发来的写请求和 WebSocket 握手 ----
         cu = urllib.parse.urlsplit(a.control)
         # 同一个主机、相邻的端口：与控制台同站点但不同来源
-        foreign = '%s://%s:%d' % (cu.scheme, cu.hostname, (cu.port or (443 if cu.secure else 80)) + 1)
+        foreign = '%s://%s:%d' % (cu.scheme, cu.hostname, (cu.port or (443 if cu.scheme == 'https' else 80)) + 1)
 
         def conv_total():
             r = user.get('/api/conversations/list?limit=1')
@@ -844,7 +844,7 @@ class Suite:
     def run_s7(self):
         a, anon, user = self.a, self.anon, self.user
         want = a.debug_status
-        ws_url = a.control.replace('http://', 'ws://') + '/shell-debug-ws'
+        ws_url = a.control.replace('http://', 'ws://').replace('https://', 'wss://') + '/shell-debug-ws'
 
         def anon_http():
             pairs = [('GET machines', anon.get('/api/shell/debug/machines').status),

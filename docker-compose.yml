@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: digital-avatar-control
+    container_name: ${CONTAINER_PREFIX:-digital-avatar}-control
     ports:
       # BIND_HOST：宿主机监听地址。默认 0.0.0.0（与原始行为一致）；经 Nginx / SSH 转发访问时设为 127.0.0.1
       - "${BIND_HOST:-0.0.0.0}:${CONTROL_PORT:-42617}:3000"   # 控制后端 (API + WebSocket + 静态前端)
@@ -23,16 +23,18 @@ services:
     environment:
       - NODE_ENV=production
       # Claude Code 配置（优先级：ANTHROPIC > ZHIPU > MINIMAX > QWEN > 代理）
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-      - ZHIPU_API_KEY=${ZHIPU_API_KEY}
-      - MINIMAX_API_KEY=${MINIMAX_API_KEY}
-      - QWEN_API_KEY=${QWEN_API_KEY}
-      - CLAUDE_CODE_URL=${CLAUDE_CODE_URL}
-      - CLAUDE_CODE_KEY=${CLAUDE_CODE_KEY}
-      - CLAUDE_MODEL=${CLAUDE_MODEL}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ZHIPU_API_KEY=${ZHIPU_API_KEY:-}
+      - MINIMAX_API_KEY=${MINIMAX_API_KEY:-}
+      - QWEN_API_KEY=${QWEN_API_KEY:-}
+      - CLAUDE_CODE_URL=${CLAUDE_CODE_URL:-}
+      - CLAUDE_CODE_KEY=${CLAUDE_CODE_KEY:-}
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-}
       # 应用容器名称（供 process.js 使用）
-      - APP_CONTAINER_NAME=digital-avatar-app-dev
-      - APP_PROD_CONTAINER_NAME=digital-avatar-app-prod
+      - APP_CONTAINER_NAME=${CONTAINER_PREFIX:-digital-avatar}-app-dev
+      - APP_PROD_CONTAINER_NAME=${CONTAINER_PREFIX:-digital-avatar}-app-prod
+      # 控制容器自己的名称（读取自己的日志；导出独立容器时加入同一个网络）。默认值与上面的 container_name 一致
+      - CONTROL_CONTAINER_NAME=${CONTAINER_PREFIX:-digital-avatar}-control
       # 应用前端外部访问地址（供控制面板 iframe/链接使用）
       - APP_EXTERNAL_URL=${APP_EXTERNAL_URL:-http://localhost:${APP_FRONTEND_PORT:-53781}}
       # Shell 调试域名（指向 control 同一服务器）
@@ -40,13 +42,14 @@ services:
       # 应用生产环境外部访问地址
       - APP_PROD_EXTERNAL_URL=${APP_PROD_EXTERNAL_URL:-http://localhost:${APP_PROD_PORT:-53780}}
       # Git 自动提交配置
-      - GIT_USER_NAME=${GIT_USER_NAME:-Digital Avatar Bot}
-      - GIT_USER_EMAIL=${GIT_USER_EMAIL:-bot@digital-avatar.local}
-      - GIT_REMOTE_URL=${GIT_REMOTE_URL}
+      - GIT_USER_NAME=${GIT_USER_NAME:-DevForge Bot}
+      - GIT_USER_EMAIL=${GIT_USER_EMAIL:-bot@devforge.local}
+      - GIT_REMOTE_URL=${GIT_REMOTE_URL:-}
       - GIT_AUTO_PUSH=${GIT_AUTO_PUSH:-true}
       # 登录鉴权（留空则不启用鉴权）
-      - AUTH_USERNAME=${AUTH_USERNAME}
-      - AUTH_PASSWORD=${AUTH_PASSWORD}
+      # 留空 = 没有登录鉴权，启动脚本会拒绝启动；安装脚本会在这里填入管理员账号
+      - AUTH_USERNAME=${AUTH_USERNAME:-}
+      - AUTH_PASSWORD=${AUTH_PASSWORD:-}
       # 内部令牌：应用容器调用控制端的内部接口（页面访问密码）时使用，与 app-dev / app-prod 的值相同（TASK-05）
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN:-}
     restart: unless-stopped
@@ -61,7 +64,7 @@ services:
     build:
       context: .
       dockerfile: app/Dockerfile
-    container_name: digital-avatar-app-dev
+    container_name: ${CONTAINER_PREFIX:-digital-avatar}-app-dev
     ports:
       - "${BIND_HOST:-0.0.0.0}:${APP_BACKEND_PORT:-53783}:3001"   # 应用后端
       - "${BIND_HOST:-0.0.0.0}:${APP_FRONTEND_PORT:-53781}:5174"   # 应用前端
@@ -87,7 +90,7 @@ services:
     build:
       context: .
       dockerfile: app/Dockerfile
-    container_name: digital-avatar-app-prod
+    container_name: ${CONTAINER_PREFIX:-digital-avatar}-app-prod
     entrypoint: ["/entrypoint-prod.sh"]
     ports:
       - "${BIND_HOST:-0.0.0.0}:${APP_PROD_PORT:-53780}:3001"   # 应用后端（含静态前端）

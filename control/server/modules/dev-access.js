@@ -1,0 +1,105 @@
+import crypto from 'node:crypto';
+import { validateSession } from './auth.js';
+
+/**
+ * 公网域名下的应用访问授权（TASK-08）。
+ *
+ * 控制台登录 Cookie（self_session）只属于控制台自己的主机名，不发给应用。用户在公网域名下打开
+ * 受保护的应用入口（开发环境整站、生产环境里后端接口没有鉴权的应用）时，由 Nginx 引导经过一次跳转：
+ *
+ *   应用域名（未授权）→ 控制台 /__devforge/entry/<原路径>
+ *                      → 已登录：签发一个一次性令牌，跳到 应用域名/__devforge/auth/<原路径>?devforge_token=…
+ *                      → 未登录：跳到控制台首页（登录页）
+ *   应用域名 /__devforge/auth/…：令牌有效 → 发一个只属于这个应用主机名的 Cookie，跳回原路径
+ *   之后应用域名的每个请求：Nginx 用 auth_request 调 /__devforge/check 核对这个 Cookie
+ *
+ * 所以应用主机名上拿到的是一个独立的 HttpOnly Cookie（devforge_access），不是控制台的登录 Cookie。
+ * 它的有效期不超过签发它的那次控制台登录：控制台退出登录、登录过期或控制服务重启之后，它随之失效，
+ * 用户会再走一遍上面的跳转（已登录时感觉不到）。
+ *
+ * 这里只新增接口，并且只读取已有的登录判断（validateSession）；auth.js、WebSocket 协议都没有改动。
+ */
+
+export const COOKIE_NAME = 'devforge_access';
+const SESSION_MAX_AGE_MS = 12 * 60 * 60 * 1000;   // 应用主机名上的授权最长 12 小时
+const TOKEN_MAX_AGE_MS = 60 * 1000;                // 一次性令牌 60 秒内必须使用
+const TOKEN_QUERY = 'devforge_token';
+const MAX_NEXT_LENGTH = 600;
+
+// 应用主机名上的授权：token → { expiresAt, consoleToken, entry }
+const sessions = new Map();
+// 一次性令牌：token → { expiresAt, consoleToken }
+const tokens = new Map();
+
+function prune(map, now) {
+  for (const [key, value] of map) if (value.expiresAt <= now) map.delete(key);
+}
+
+/** 从 Cookie 头里取出指定名字的值 */
+function readCookie(header, name) {
+  const match = String(header || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;\\s]*)`));
+  return match ? match[1] : '';
+}
+
+/**
+ * 原路径（应用主机名上要回到的位置）：必须是以单个 / 开头的站内路径，不带空白、反斜杠和控制字符。
+ * 不合规时返回 '/'。查询串由调用方用 URLSearchParams 处理，不在这里拼接。
+ */
+export function safeNextPath(value) {
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '/';
+  if (value.length > MAX_NEXT_LENGTH || /[\s\\\x00-\x1f\x7f]/.test(value)) return '/';
+  return value;
+}
+
+/**
+ * 给已登录的控制台会话签发一个一次性令牌。
+ * consoleToken 必须是仍然有效的控制台登录令牌；授权之后会一直回查它是否还有效。
+ */
+export function issueToken(consoleToken, now = Date.now()) {
+  if (!validateSession(consoleToken)) return '';
+  prune(tokens, now);
+  prune(sessions, now);
+  const token = crypto.randomBytes(32).toString('base64url');
+  tokens.set(token, { expiresAt: now + TOKEN_MAX_AGE_MS, consoleToken });
+  return token;
+}
+
+/**
+ * 用掉一个一次性令牌，返回新建立的应用授权令牌；令牌不存在、过期或对应的控制台登录已失效时返回空串。
+ * entry 是这个授权对应的应用入口（https://主机名，由 Nginx 用 X-Devforge-Entry 传入）：授权只对这一个主机名有效，
+ * 在别的应用主机名上出示同一个 Cookie 不算数。
+ */
+export function consumeToken(token, entry, now = Date.now()) {
+  const issued = token ? tokens.get(token) : null;
+  if (token) tokens.delete(token);            // 无论成败都只能用一次
+  if (!issued || issued.expiresAt <= now || !validateSession(issued.consoleToken) || !entry) return '';
+  const session = crypto.randomBytes(32).toString('base64url');
+  sessions.set(session, { expiresAt: now + SESSION_MAX_AGE_MS, consoleToken: issued.consoleToken, entry });
+  return session;
+}
+
+/** 应用主机名上的授权是否仍然有效（cookieHeader 是请求里的 Cookie 头，entry 是当前应用主机名的入口） */
+export function checkAccess(cookieHeader, entry, now = Date.now()) {
+  const token = readCookie(cookieHeader, COOKIE_NAME);
+  const session = token ? sessions.get(token) : null;
+  // 不存在、已过期，或签发它的那次控制台登录已经失效（退出登录、过期、控制服务重启）→ 授权一并失效
+  const alive = () => !!session && session.expiresAt > now && validateSession(session.consoleToken);
+  const valid = alive() && !!entry && session.entry === entry;
+  if (session && !alive()) sessions.delete(token);
+  return valid;
+}
+
+/** 签发应用授权 Cookie 用的参数。控制端不判断 HTTPS，Secure 由公网入口的 Nginx 补上（proxy_cookie_flags） */
+export function cookieOptions(now = Date.now()) {
+  return { httpOnly: true, sameSite: 'lax', maxAge: SESSION_MAX_AGE_MS, path: '/' };
+}
+
+/** 查询串里去掉一次性令牌之后的部分（带开头的 ?，没有则为空串） */
+export function searchWithoutToken(search) {
+  const params = new URLSearchParams(typeof search === 'string' && search.startsWith('?') ? search.slice(1) : '');
+  params.delete(TOKEN_QUERY);
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+
+export { TOKEN_QUERY };

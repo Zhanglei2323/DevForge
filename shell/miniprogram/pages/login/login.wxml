@@ -1,7 +1,7 @@
 <view class="login-page">
   <view class="login-card">
     <text class="title">Self Shell</text>
-    <text class="subtitle">连接到你的 self-system</text>
+    <text class="subtitle">连接到你的 DevForge</text>
 
     <view class="field">
       <text class="label">系统地址</text>

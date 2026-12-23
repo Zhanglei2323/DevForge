@@ -77,8 +77,8 @@ export async function callLlm(messages, model, options = {}) {
     headers: {
       'Authorization': `Bearer ${config.apiKey}`,
       'Content-Type': 'application/json',
-      'HTTP-Referer': 'https://self-system.local',
-      'X-Title': 'Self-System'
+      'HTTP-Referer': 'https://devforge.local',
+      'X-Title': 'DevForge'
     },
     body: JSON.stringify({
       model: usedModel,

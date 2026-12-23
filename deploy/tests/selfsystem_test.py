@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-System 部署冒烟测试（仅依赖 Python 3 标准库；不读取、不打印任何密钥明文）。
+"""DevForge 部署冒烟测试（仅依赖 Python 3 标准库；不读取、不打印任何密钥明文）。
 
 用法（在仓库任意位置执行均可）:
   python3 -I selfsystem_test.py --label 直连 \

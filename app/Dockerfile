@@ -13,14 +13,14 @@ ENV CI=true
 
 WORKDIR /opt/app-init
 
-# ---- 复制 package.json，利用缓存 ----
-COPY app/server/package.json /opt/app-init/server/package.json
-COPY app/frontend/package.json /opt/app-init/frontend/package.json
+# ---- 复制 package.json 与锁文件（依赖版本由 pnpm-lock.yaml 锁定，见 control 镜像的说明）----
+COPY app/server/package.json app/server/pnpm-lock.yaml /opt/app-init/server/
+COPY app/frontend/package.json app/frontend/pnpm-lock.yaml /opt/app-init/frontend/
 
 # ---- 安装依赖 ----
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    cd /opt/app-init/server && pnpm install && \
-    cd /opt/app-init/frontend && pnpm install
+    cd /opt/app-init/server && pnpm install --frozen-lockfile && \
+    cd /opt/app-init/frontend && pnpm install --frozen-lockfile
 
 # ---- 复制应用项目源码到备份目录（volume 挂载路径之外） ----
 COPY app/server/ /opt/app-init/server/

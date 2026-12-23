@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  备份 Self-System 的持久化数据卷（用于迁移到新服务器，或在有风险的 操作之前留底）
+#  备份 DevForge 的持久化数据卷（用于迁移到新服务器，或在有风险的 操作之前留底）
 #
 #  用法：bash deploy/backup.sh [备份目录]
 #        默认写到 <仓库>/backups/<时间戳>/
@@ -39,7 +39,7 @@ done
 [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ] && { echo "备份目录不是空目录: $OUT" >&2; exit 1; }
 
 (umask 077 && mkdir -p "$OUT")
-echo "备份 Self-System 数据卷 → $OUT"
+echo "备份 DevForge 数据卷 → $OUT"
 for v in $VOLUMES; do
     t0=$(date +%s)
     if dc run --rm --network none --read-only -v "${PROJECT}_$v:/src:ro" "$IMAGE" sh -c 'cd /src && tar czf - .' > "$OUT/$v.tgz" 2> "$OUT/.$v.err"; then
@@ -74,7 +74,7 @@ for p in dbs:
 PY
 
 (umask 077 && cat > "$OUT/info.txt" <<EOF
-Self-System 数据卷备份
+DevForge 数据卷备份
 时间: $(date '+%F %T %Z')
 项目名（数据卷前缀）: $PROJECT
 Docker: $(dc version --format '{{.Server.Version}}' 2>/dev/null) / Compose $(dc compose version --short 2>/dev/null)
