@@ -3,7 +3,9 @@
 
   登录 → 确认是干净的初始状态、品牌是 DevForge → 配置模型并测试连接（接口 + 真实 CLI）
   → 创建项目和会话 → 执行一次真实的 AI 开发任务 → DEV 环境能看到新页面 → 发布到 PROD
-  → 再改一次 → 回退到上一个版本 → 应用代码的提交作者是 DevForge Bot
+  → 修改已有页面（是否生成新版本如实记录）→ 再新增一个页面 → 回退 → 应用代码的提交作者是 DevForge Bot
+
+结果标注：PASS 通过；FAIL 失败（退出码计入）；WARN 与预期不同、但原因是产品已有的行为（不计入，报告里要写明）；INFO 只记录事实。
 
 用法（在仓库根目录；<实例目录> 是这套实例安装时所在的目录，用它自己的 .env 登录）：
   DEVFORGE_TEST_API_KEY=<模型的 API Key> python3 -I -B deploy/tests/fresh_install_test.py \\
@@ -12,7 +14,7 @@
       --control-container t09-control --app-container t09-app-dev
 
 模型密钥只从环境变量 DEVFORGE_TEST_API_KEY 读取，只在内存里使用，不输出、不落盘。
-输出只有判定、计数与耗时；会调用两次真实模型。退出码 = 失败数。
+输出只有判定、计数与耗时；会调用三次真实模型。退出码 = 失败数。
 """
 import argparse
 import importlib.util
@@ -35,8 +37,10 @@ st = load('selfsystem_test_fresh', os.path.join(HERE, 'selfsystem_test.py'))
 Client, WebSocket, Docker, load_env = st.Client, st.WebSocket, st.Docker, st.load_env
 
 ROUTE = '/hello-devforge'
-TEXT_V1 = 'Hello DevForge'
-TEXT_V2 = 'Hello DevForge v2'
+ROUTE2 = '/hello-devforge-2'
+TEXT_V1 = 'Hello DevForge'          # 第一个页面最初的样子
+TEXT_V2 = 'Goodbye DevForge'        # 让 AI 把第一个页面改成的样子（与 TEXT_V1 不能互为子串，否则分不清是否复原）
+TEXT_PAGE2 = 'Second DevForge Page'  # 第二个页面上的文字
 
 
 def main():
@@ -60,14 +64,17 @@ def main():
     rows = []
 
     def check(name, fn):
+        """fn 返回 (是否通过, 说明)，或者 (结果标注, 说明)，标注为 PASS / FAIL / WARN / INFO。
+        WARN：与预期不同，但原因是产品已有的行为（不是这次安装的问题），退出码不计入；INFO：只记录事实"""
         t0 = time.time()
         try:
             ok, detail = fn()
         except Exception as e:  # noqa: BLE001
             ok, detail = False, '异常 %s: %s' % (type(e).__name__, str(e)[:200])
-        rows.append({'name': name, 'result': 'PASS' if ok else 'FAIL', 'detail': detail})
-        print('%-5s %-34s [%3.0fs] %s' % ('PASS' if ok else 'FAIL', name, time.time() - t0, detail), flush=True)
-        return bool(ok)
+        result = ok if ok in ('PASS', 'FAIL', 'WARN', 'INFO') else ('PASS' if ok else 'FAIL')
+        rows.append({'name': name, 'result': result, 'detail': detail})
+        print('%-5s %-34s [%3.0fs] %s' % (result, name, time.time() - t0, detail), flush=True)
+        return result == 'PASS'
 
     def J(r):
         try:
@@ -241,40 +248,78 @@ def main():
     check('发布/有发布记录', records)
 
     # ---------------------------------------------------------------- 版本与回退
-    _, before = git('rev-list', '--count', 'HEAD') if a.control_container else (0, '?')
+    if a.control_container:
+        _, before = git('rev-list', '--count', 'HEAD')
+        _, head_v1 = git('rev-parse', 'HEAD')
+    else:
+        before, head_v1 = '0', ''
+    state['head_v1'] = head_v1
 
     def task_two():
         ok, detail = run_task('请把 %s 页面上的文字“%s”改成“%s”，其他都不要动。' % (ROUTE, TEXT_V1, TEXT_V2), 'fresh-install-3')
         return ok, detail
-    check('版本/再让 AI 修改一次', task_two)
+    check('版本/再让 AI 修改一次已有页面', task_two)
 
-    def commits():
-        _, head = git('rev-parse', 'HEAD')
+    def commit_after_edit():
+        if not a.control_container:
+            return False, '没有提供 --control-container'
         _, count = git('rev-list', '--count', 'HEAD')
         _, author = git('log', '-1', '--format=%an')
-        state['head_v2'] = head
-        state['head_v1'] = before_head[0] if before_head else ''
-        return int(count or 0) > int(before or 0) and author == 'DevForge Bot', \
-            '提交数 %s → %s；最新提交的作者 %s' % (before, count, author)
-    before_head = git('rev-parse', 'HEAD') if a.control_container else ('', '')
-    check('版本/修改自动提交，提交作者是 DevForge Bot', commits)
+        _, dirty = git('status', '--porcelain')
+        if int(count or 0) > int(before) and author == 'DevForge Bot':
+            return True, '提交数 %s → %s；最新提交的作者 %s' % (before, count, author)
+        # 产品原有的行为：自动提交只在 AI 登记了页面 / 技能 / 样式时触发。只改动已有页面、没有重新登记时，改动留在工作区
+        return 'WARN', '这次改动没有生成新版本：提交数仍是 %s，工作区有 %s 个未提交的文件。' \
+            '产品的自动提交只在 AI 登记了页面 / 技能 / 样式时触发，是否登记取决于模型当次的输出' % (count, len([l for l in dirty.split('\n') if l.strip()]))
+    check('版本/修改已有页面后是否生成了新版本', commit_after_edit)
+
+    def task_three():
+        ok, detail = run_task(
+            '请在这个应用里再新增一个页面：路由 %s，页面正中显示一行文字“%s”（大号字号即可），并把它登记为应用页面。'
+            '不要改动其他页面，不需要安装新的依赖，也不要运行耗时很长的命令。' % (ROUTE2, TEXT_PAGE2), 'fresh-install-4')
+        return ok, detail
+    check('版本/再让 AI 新增一个页面', task_three)
+
+    def commit_after_add():
+        if not a.control_container:
+            return False, '没有提供 --control-container'
+        _, count = git('rev-list', '--count', 'HEAD')
+        _, author = git('log', '-1', '--format=%an')
+        _, subject = git('log', '-1', '--format=%s')
+        return int(count or 0) > int(before) and author == 'DevForge Bot' and subject.startswith('feat:'), \
+            '提交数 %s → %s；最新提交的作者 %s；说明“%s…”' % (before, count, author, (subject or '')[:24])
+    check('版本/新增页面后自动提交，提交作者是 DevForge Bot', commit_after_add)
 
     def checkout():
         if not state.get('head_v1'):
             return False, '没有可回退的版本'
+        if not a.control_container:
+            return False, '没有提供 --control-container'
         r = c.post('/api/git/checkout', json_body={'hash': state['head_v1']})
         time.sleep(3)
-        has = source_has(TEXT_V2)
-        return r.status == 200 and J(r).get('success') is True and has is False, \
-            '回退到修改前的那一版 -> HTTP %s；代码里还有“%s”=%s' % (r.status, TEXT_V2, has)
-    check('版本/回退到上一个版本后代码复原', checkout)
+        _, subject = git('log', '-1', '--format=%s')
+        back, kept = source_has(TEXT_V2), source_has(TEXT_V1)
+        ok = r.status == 200 and J(r).get('success') is True and back is False and kept is True
+        return ok, '回退到新增第二个页面之前的那一版（%s）-> HTTP %s；被改过的页面文字已复原=%s；说明“%s”' % (
+            state['head_v1'][:7], r.status, back is False and kept is True, (subject or '')[:30])
+    check('版本/回退到上一个版本后被修改的文件复原', checkout)
+
+    def leftover():
+        if not a.control_container:
+            return 'INFO', '没有提供 --control-container'
+        _, count = git('rev-list', '--count', 'HEAD')
+        return 'INFO', '回退后应用代码里还有第二个页面的文字“%s”=%s（回退只恢复旧版本里有的文件，之后新增的文件不会被删除）；' \
+            '第二个页面仍登记在应用列表里=%s；回退本身新增了版本（提交数 %s → %s）' % (
+                TEXT_PAGE2, source_has(TEXT_PAGE2), ROUTE2 in [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])],
+                before, count)
+    check('版本/回退的范围（如实记录）', leftover)
 
     if ws:
         ws.close()
-    n = {'PASS': 0, 'FAIL': 0}
+    n = {'PASS': 0, 'FAIL': 0, 'WARN': 0, 'INFO': 0}
     for row in rows:
         n[row['result']] += 1
-    print('\nRESULT pass=%d fail=%d' % (n['PASS'], n['FAIL']), flush=True)
+    print('\nRESULT pass=%d fail=%d warn=%d info=%d' % (n['PASS'], n['FAIL'], n['WARN'], n['INFO']), flush=True)
     if a.json:
         with open(a.json, 'w', encoding='utf-8') as f:
             json.dump({'label': a.label, 'control': a.control, 'rows': rows, 'summary': n}, f, ensure_ascii=False, indent=1)

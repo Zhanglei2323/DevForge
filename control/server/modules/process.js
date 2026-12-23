@@ -33,13 +33,17 @@ function dockerExec(command) {
 }
 
 /**
- * 从日志中截取最后一次重启后的内容
+ * 从日志中截取最后一次重启后的内容。
+ * marker 可以是一个字符串，也可以是多个候选字符串组成的数组（任一出现都算）。
+ * 注意：字符串不能直接 for…of 遍历，那样会按单个字符去匹配。
  */
-function filterFromLastRestart(logs, markers) {
+function filterFromLastRestart(logs, marker) {
+  const markers = Array.isArray(marker) ? marker : [marker];
   const lines = logs.split('\n');
   let lastMarkerIdx = -1;
   for (let i = lines.length - 1; i >= 0 && lastMarkerIdx === -1; i--) {
-    for (const marker of markers) {
+    for (const m of markers) {
+      if (lines[i].includes(m)) {
       if (lines[i].includes(marker)) {
         lastMarkerIdx = i;
         break;

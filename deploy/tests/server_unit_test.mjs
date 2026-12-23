@@ -7,6 +7,7 @@
  *                                                   看护进程在收尾期间新拉起的子进程也一并结束
  *   应用验证          helpers/file-utils.js          容器在运行但服务没响应时判定为失败，并带回给用户看的原因
  *   应用重启互斥      modules/process.js             并发的重启请求只重启一次；真实检查前端和后端是否响应
+ *   日志截取          modules/process.js             只保留最后一次重启之后的日志（字符串标记与数组标记）；发布是否完成靠它判断
  *   页面口令不外泄    helpers/redact.js              接口返回的页面记录不带明文口令
  *
  * 运行环境是一次性的容器：不挂载数据卷、不联网，docker 命令换成本脚本生成的替身（记录调用、按需要应答），
@@ -66,6 +67,7 @@ writeFileSync(SANDBOX + '/bin/docker', [
   'case "$1" in',
   `  restart) [ -f ${SANDBOX}/fail-restart ] && exit 1; sleep 0.3 ;;`,
   `  exec) [ -f ${SANDBOX}/services ] && exec cat ${SANDBOX}/services; exit 1 ;;`,
+  `  logs) [ -f ${SANDBOX}/docker-logs ] && exec cat ${SANDBOX}/docker-logs; exit 1 ;;`,
   'esac',
   'exit 0',
 ].join('\n'), { mode: 0o755 });
@@ -409,6 +411,41 @@ try {
       const appContainer = process.env.APP_CONTAINER_NAME || 'digital-avatar-app';     // 与被测代码读取的是同一个配置项
       record('重启互斥/服务检查从应用容器内部发起请求', rows.every(Boolean) && cmd === `exec|${appContainer}|node`, `四种应答的解析结果=${JSON.stringify(rows)}；执行的命令：docker ${cmd.replace(/\|/g, ' ') || '（没有记录到）'} -e "…"（请求 127.0.0.1:3001 和 127.0.0.1:5174）`);
     }
+  });
+
+  // ================================================================ 日志截取：只保留最后一次重启之后的内容
+  // 发布是否完成，靠的就是“这一次启动的日志里有没有启动完成的标志”。这里曾出过一次缺陷：标记按单个字符去匹配，
+  // 截出来的日志缺了启动完成的标志，每次发布都被判成“5 分钟内没有启动”。发布流程本身由 fresh_install_test.py 在真实容器上验证。
+  await section('日志截取', async () => {
+    const proc = await load('modules/process.js', '日志截取/有 process 模块');
+    if (!proc) return;
+    if (typeof proc.getAppProdLogs !== 'function') { record('日志截取/有生产日志函数', false, '修复前的镜像里没有 getAppProdLogs'); return; }
+    const BANNER = '  DevForge - 应用容器（生产模式）';
+    const READY = '应用服务已启动！（生产模式）';
+    const LAST = '[App Server] http://localhost:3001';
+    const count = (text, word) => text.split(word).length - 1;
+    const prodLog = [BANNER, '[启动] 安装应用项目依赖...', READY, '[启动] 安装应用项目依赖...', BANNER, '[构建] 构建前端生产版本...', READY, '[App Server] 生产模式：静态文件服务已启用', LAST].join('\n');
+
+    setFile('docker-logs', prodLog);
+    const got = await proc.getAppProdLogs(600);
+    const cmd = dockerCalls().find(c => c.startsWith('logs|')) || '';
+    setFile('docker-logs', null);
+    clearCalls();
+    record('日志截取/生产日志从最后一次启动的横幅开始，带得到启动完成的标志',
+      got.startsWith(BANNER) && got.endsWith(LAST) && count(got, READY) === 1 && count(got, BANNER) === 1,
+      `以横幅开头=${got.startsWith(BANNER)}，以最后一行结尾=${got.endsWith(LAST)}，“已启动”出现 ${count(got, READY)} 次（应为 1），横幅出现 ${count(got, BANNER)} 次（应为 1）`);
+    record('日志截取/生产日志取的是生产容器', cmd === `logs|--tail|600`, `执行的命令：docker ${cmd.replace(/\|/g, ' ') || '（没有记录到）'} <生产容器> 2>&1`);
+
+    const appLog = ['  Digital Avatar - 应用容器', '[启动] 开发环境 v1', '  DevForge - 应用容器', '[启动] 开发环境 v2', '[Vite] ready'].join('\n');
+    setFile('docker-logs', appLog);
+    const dev = await proc.getAppLogs(200);
+    setFile('docker-logs', null);
+    record('日志截取/应用日志同时认新旧两种横幅，取最后一次', dev.startsWith('  DevForge - 应用容器') && !dev.includes('v1'), `得到 ${JSON.stringify(dev.slice(0, 40))}…，是否还带着上一次启动的内容=${dev.includes('v1')}`);
+
+    setFile('docker-logs', '只有一行日志');
+    const plain = await proc.getAppLogs(200);
+    setFile('docker-logs', null);
+    record('日志截取/日志里没有横幅时原样返回', plain === '只有一行日志', `得到 ${JSON.stringify(plain)}`);
   });
 
   // ================================================================ 收尾状态登记
