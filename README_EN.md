@@ -94,7 +94,7 @@ flowchart LR
 | Item | Minimum | Recommended | Notes |
 |---|---|---|---|
 | OS | Ubuntu 24.04 | Ubuntu 24.04 LTS | Fully verified on Ubuntu 24.04 only; other Ubuntu / Debian versions are untested |
-| CPU architecture | x86_64 | x86_64 | The images build for ARM64 as well, but ARM64 has not been tested |
+| CPU architecture | x86_64 | x86_64 | Only built and tested on x86_64. ARM64 is neither built nor tested; the installer prints a notice on ARM64 |
 | CPU | 2 cores | 4 cores | |
 | Memory | 2 GB + 4 GB swap | 4 GB or more | Verified on 2 cores / 1.6 GB RAM + 4 GB swap: installation and normal operation work, but memory is fully used while images build |
 | Disk | 12 GB free | 40 GB | For a first install, a full build uses about 9.3 GB in practice (4.6 GB of images + 4.7 GB of build cache). Once the images exist, running the installer again only needs 3 GB free; app code and data grow on top of that |

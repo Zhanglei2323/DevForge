@@ -127,8 +127,9 @@ else
     warn "无法识别操作系统（缺少 /etc/os-release）；脚本按 Ubuntu / Debian 的方式安装依赖"; SUPPORTED_OS=0
 fi
 case "$(uname -m)" in
-    x86_64|aarch64) ok "CPU 架构 $(uname -m)" ;;
-    *) die "不支持的 CPU 架构 $(uname -m)：镜像只在 x86_64 / aarch64 上验证过" ;;
+    x86_64) ok "CPU 架构 x86_64" ;;
+    aarch64) warn "CPU 架构 aarch64（ARM64）：镜像只在 x86_64 上构建并实测过，ARM64 没有验证过，安装可能在构建镜像时失败" ;;
+    *) die "不支持的 CPU 架构 $(uname -m)：镜像只在 x86_64 上构建并验证过" ;;
 esac
 CORES=$(nproc 2>/dev/null || echo 1)
 [ "$CORES" -ge 2 ] && ok "CPU ${CORES} 核" || warn "只有 ${CORES} 核：构建镜像和运行 AI 任务会很慢，建议至少 2 核"
