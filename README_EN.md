@@ -1,14 +1,21 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" alt="DevForge" width="72" height="72">
+<img src="docs/images/logo.svg" alt="DevForge" width="88" height="88">
 
 # DevForge
 
 ### Build anything, preview it live
 
-Build applications from natural language, from idea to production.
+**From an idea to an application that actually runs.**
 
-**English | [中文](README.md)**
+[![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04-E95420?logo=ubuntu&logoColor=white)](docs/DEPLOY.md)
+[![Docker](https://img.shields.io/badge/Docker-Required-2496ED?logo=docker&logoColor=white)](docs/DEPLOY.md)
+[![Node.js](https://img.shields.io/badge/Node.js-20-5FA04E?logo=nodedotjs&logoColor=white)](#architecture)
+[![Vue.js](https://img.shields.io/badge/Vue.js-3-4FC08D?logo=vuedotjs&logoColor=white)](#architecture)
+
+**English | [简体中文](README.md)**
+
+[What is DevForge](#what-is-devforge) · [Core features](#core-features) · [Architecture](#architecture) · [Requirements](#requirements) · [Quick start](#quick-start) · [Model configuration](#model-configuration) · [Your first app](#your-first-app) · [Domain and HTTPS](#domain-and-https) · [Operations](#operations) · [FAQ](#faq) · [Security](#security)
 
 </div>
 
@@ -16,7 +23,11 @@ Build applications from natural language, from idea to production.
 
 ## What is DevForge
 
-DevForge is a self-hosted, AI-based application development platform. You describe what you want in plain language; the AI writes the code, installs dependencies and starts the services. You watch a live preview, keep talking until it is right, then publish.
+**DevForge is an AI-driven application development platform: describe what you want in natural language and it takes care of development, visual editing, live preview, versioning and production releases.**
+
+From an idea to an application that actually runs.
+
+DevForge is self-hosted: you describe what you want in plain language; the AI writes the code, installs dependencies and starts the services. You watch a live preview, keep talking until it is right, then publish.
 
 It is built for situations like these:
 
@@ -111,7 +122,7 @@ On a fresh Ubuntu 24.04 server, as a user with sudo (or as root):
 
 ```bash
 # 1. Clone the repository
-git clone -b feature/product-upgrade --single-branch https://github.com/Zhanglei2323/self-system-next.git DevForge
+git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
 cd DevForge
 
 # 2. One-command install (the first run takes several minutes, mostly building images)

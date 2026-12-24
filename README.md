@@ -1,14 +1,21 @@
 <div align="center">
 
-<img src="docs/images/logo.svg" alt="DevForge" width="72" height="72">
+<img src="docs/images/logo.svg" alt="DevForge" width="88" height="88">
 
 # DevForge
 
 ### 开发万物并实时预览
 
-通过自然语言构建应用，从想法到上线。
+**从一个想法，到一个真正可以运行的应用。**
 
-**[English](README_EN.md) | 中文**
+[![Ubuntu 24.04](https://img.shields.io/badge/Ubuntu-24.04-E95420?logo=ubuntu&logoColor=white)](docs/DEPLOY.md)
+[![Docker](https://img.shields.io/badge/Docker-Required-2496ED?logo=docker&logoColor=white)](docs/DEPLOY.md)
+[![Node.js](https://img.shields.io/badge/Node.js-20-5FA04E?logo=nodedotjs&logoColor=white)](#系统架构)
+[![Vue.js](https://img.shields.io/badge/Vue.js-3-4FC08D?logo=vuedotjs&logoColor=white)](#系统架构)
+
+**[English](README_EN.md) | 简体中文**
+
+[是什么](#devforge-是什么) · [核心功能](#核心功能) · [系统架构](#系统架构) · [环境要求](#环境要求) · [快速开始](#快速开始) · [模型配置](#模型配置) · [第一个应用](#第一个应用) · [域名与 HTTPS](#域名与-https) · [运维命令](#常用运维命令) · [常见问题](#常见问题) · [安全说明](#安全说明)
 
 </div>
 
@@ -16,7 +23,11 @@
 
 ## DevForge 是什么
 
-DevForge 是一个基于 AI 的应用开发平台，可以部署在自己的服务器上。你用自然语言描述需求，AI 负责写代码、安装依赖、启动服务；你在旁边看实时预览，不满意就继续说，满意就发布。
+**DevForge 是一个 AI 驱动的应用开发平台，通过自然语言即可完成应用开发、可视化编辑、实时预览、版本管理及生产发布。**
+
+从一个想法，到一个真正可以运行的应用。
+
+DevForge 可以部署在自己的服务器上：你用自然语言描述需求，AI 负责写代码、安装依赖、启动服务；你在旁边看实时预览，不满意就继续说，满意就发布。
 
 它解决的是这样一类问题：
 
@@ -111,7 +122,7 @@ flowchart LR
 
 ```bash
 # 1. 克隆仓库
-git clone -b feature/product-upgrade --single-branch https://github.com/Zhanglei2323/self-system-next.git DevForge
+git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
 cd DevForge
 
 # 2. 一键安装（首次需要几分钟到十几分钟，主要是构建镜像）
