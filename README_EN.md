@@ -327,7 +327,3 @@ DevForge lets the AI run commands on your server. Please keep the following in m
 - **The development environment exposes source code.** DEV is a Vite dev server that serves source files and debug endpoints. When accessed through a domain, the public entry point requires a console login by default.
 - **App APIs have no authentication by default.** If an AI-written app has data endpoints, have the AI add login and permission checks. Until then, put the per-app access password or the app-level login (`APP_AUTH_*` in `.env`) in front of it. The public entry point already does this for the bundled sample app `/todo-list`.
 - **Protect your secrets.** `.env` (administrator password, internal token), the `claude-home` volume (model keys) and backups made by `deploy/backup.sh` all contain sensitive information. Keep file permissions tight, never commit them and never send them over unencrypted channels.
-
-## License
-
-This project is derived from [MaskerPRC/self-system](https://github.com/MaskerPRC/self-system) (MIT License) and retains the original author's copyright notice and license terms — see [LICENSE](LICENSE). The licensing of this project itself has not been formally declared; please do not redistribute this repository until the owner has stated it.
