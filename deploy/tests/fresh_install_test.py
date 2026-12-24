@@ -5,7 +5,8 @@
   → 创建项目和会话 → 执行一次真实的 AI 开发任务 → DEV 环境能看到新页面 → 发布到 PROD
   → 修改已有页面（是否生成新版本如实记录）→ 再新增一个页面 → 回退 → 应用代码的提交作者是 DevForge Bot
 
-结果标注：PASS 通过；FAIL 失败（退出码计入）；WARN 与预期不同、但原因是产品已有的行为（不计入，报告里要写明）；INFO 只记录事实。
+结果标注：PASS 通过；FAIL 失败（退出码计入）；WARN 与预期不同、但原因是产品已有的行为（不计入，报告里要写明）；INFO 只记录事实；
+BLOCKED 前置的步骤没有通过、这一项没有执行（计入退出码）。模型不可用（欠费、限流等）时，依赖 AI 的检查会标成 BLOCKED 并带上失败原因。
 
 用法（在仓库根目录；<实例目录> 是这套实例安装时所在的目录，用它自己的 .env 登录）：
   DEVFORGE_TEST_API_KEY=<模型的 API Key> python3 -I -B deploy/tests/fresh_install_test.py \\
@@ -65,16 +66,26 @@ def main():
 
     def check(name, fn):
         """fn 返回 (是否通过, 说明)，或者 (结果标注, 说明)，标注为 PASS / FAIL / WARN / INFO。
-        WARN：与预期不同，但原因是产品已有的行为（不是这次安装的问题），退出码不计入；INFO：只记录事实"""
+        WARN：与预期不同，但原因是产品已有的行为（不是这次安装的问题），退出码不计入；INFO：只记录事实；
+        BLOCKED：前置的步骤没有通过，这一项没有执行（计入退出码，不能当成通过）"""
         t0 = time.time()
         try:
             ok, detail = fn()
         except Exception as e:  # noqa: BLE001
             ok, detail = False, '异常 %s: %s' % (type(e).__name__, str(e)[:200])
-        result = ok if ok in ('PASS', 'FAIL', 'WARN', 'INFO') else ('PASS' if ok else 'FAIL')
+        result = ok if ok in ('PASS', 'FAIL', 'WARN', 'INFO', 'BLOCKED') else ('PASS' if ok else 'FAIL')
         rows.append({'name': name, 'result': result, 'detail': detail})
-        print('%-5s %-34s [%3.0fs] %s' % (result, name, time.time() - t0, detail), flush=True)
+        print('%-7s %-34s [%3.0fs] %s' % (result, name, time.time() - t0, detail), flush=True)
         return result == 'PASS'
+
+    def gated(condition, why, fn):
+        """前置条件不满足时返回一个“标成 BLOCKED”的检查，不执行 fn。前置步骤失败后继续跑，只会得到一串没有意义的失败，
+        还会白等几个 AI 任务（每次最长 --timeout 秒）"""
+        return fn if condition else (lambda: ('BLOCKED', '没有执行：' + why))
+
+    def redact(text):
+        import re
+        return re.sub(r'[A-Za-z0-9_\-]{32,}', '<…>', str(text or ''))
 
     def J(r):
         try:
@@ -128,6 +139,7 @@ def main():
         state['pid'] = d.get('id')
         return r.status == 200 and bool(state['pid']), '新增模型配置 -> HTTP %s%s' % (r.status, '' if state['pid'] else '（' + str(J(r).get('error'))[:80] + '）')
     has_profile = check('模型/新增一份模型配置', create_profile)
+    api_ok = cli_ok = False
     if has_profile:
         def make_default():
             r = c.post('/api/model-profiles/%s/default' % state['pid'], json_body={})
@@ -139,13 +151,15 @@ def main():
             r = c.post('/api/model-profiles/%s/test-api' % state['pid'], json_body={}, timeout=60)
             d = J(r).get('data') or {}
             return r.status == 200 and d.get('ok') is True, '接口连接测试 -> HTTP %s；%s；%s ms' % (r.status, d.get('category'), d.get('latencyMs'))
-        check('模型/接口连接测试通过', test_api)
+        api_ok = check('模型/接口连接测试通过', test_api)
 
         def test_cli():
             r = c.post('/api/model-profiles/%s/test-cli' % state['pid'], json_body={}, timeout=180)      # CLI 测试最长约 1 分钟
             d = J(r).get('data') or {}
             return r.status == 200 and d.get('ok') is True, 'Claude Code CLI 真实调用 -> HTTP %s；%s；%s s' % (r.status, d.get('category'), round((d.get('latencyMs') or 0) / 1000, 1))
-        check('模型/Claude Code CLI 按这份配置完成一次真实调用', test_cli)
+        cli_ok = check('模型/Claude Code CLI 按这份配置完成一次真实调用', gated(api_ok, '接口连接测试没有通过', test_cli))
+    # 模型不可用（欠费、限流、密钥无效、网络不通……）时，AI 任务不可能成功：后面依赖 AI 的检查一律标成 BLOCKED，不再发起
+    state['model_ok'] = bool(has_profile and api_ok and cli_ok)
 
     # ---------------------------------------------------------------- 项目、会话、AI 任务
     def create_project():
@@ -177,7 +191,7 @@ def main():
             ws.connect()
             ws.wait_json(lambda o: o.get('type') == 'connected', timeout=10)
         r = c.post('/api/conversations/%s/messages' % conv, json_body={'content': text})
-        types, t0 = [], time.time()
+        types, t0, why = [], time.time(), ''
         while time.time() - t0 < a.timeout:
             _, payload = ws.recv_message(timeout=max(1, a.timeout - (time.time() - t0)))
             o = json.loads(payload.decode('utf-8', 'replace'))
@@ -185,31 +199,26 @@ def main():
                 continue
             if o.get('type') not in types or o.get('type') in ('completed', 'error'):
                 types.append(o.get('type'))
+            if o.get('type') == 'error':      # 失败原因（例如模型服务返回的限流 / 欠费 / 超时），去掉可能的长标识符
+                why = '；'.join(str(o.get(k)) for k in ('message', 'error', 'reason', 'content') if o.get(k))
             if o.get('type') in ('completed', 'error'):
                 break
+        if not types:
+            why = why or '%.0f 秒内没有收到这个会话的任何事件' % (time.time() - t0)
         msgs = J(c.get('/api/conversations/%s/messages' % conv)).get('data') or []
         reply = next((m.get('content') or '' for m in msgs if m.get('role') == 'assistant'), '')
+        # 助手的回复里也可能带着失败说明（例如系统提示“任务失败”）
+        note = next((m.get('content') or '' for m in msgs if m.get('role') not in ('user', 'assistant')), '')
         return r.status == 200 and 'completed' in types and 'error' not in types, \
-            'POST -> %s；事件：%s；%.0f s 完成；助手回复 %d 字' % (r.status, ' → '.join(dict.fromkeys(types)), time.time() - t0, len(reply))
+            'POST -> %s；事件：%s；%.0f s 完成；助手回复 %d 字' % (r.status, ' → '.join(dict.fromkeys(types)), time.time() - t0, len(reply)) \
+            + ('；失败原因：%s' % redact(why or note)[:200] if 'error' in types or 'completed' not in types else '')
 
     def task_one():
         ok, detail = run_task(
             '这是一个全新安装后的验证任务。请在这个应用里新增一个页面：路由 %s，页面正中显示一行文字“%s”（大号字号即可），'
             '并把它登记为应用页面。不要改动其他页面，不需要安装新的依赖，也不要运行耗时很长的命令。' % (ROUTE, TEXT_V1), 'fresh-install-2')
         return ok, detail
-    check('AI 任务/描述需求后 AI 生成了新页面', task_one)
-
-    def page_registered():
-        routes = [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])]
-        return ROUTE in routes, '应用页面里有 %s=%s（共 %s 个页面）' % (ROUTE, ROUTE in routes, len(routes))
-    check('AI 任务/新页面已登记到应用列表', page_registered)
-
-    def dev_page():
-        if not a.dev:
-            return False, '没有提供 --dev'
-        r = Client(a.dev).get(ROUTE, use_cookies=False)
-        return r.status == 200 and 'text/html' in r.header('content-type'), '开发环境 %s -> HTTP %s' % (ROUTE, r.status)
-    check('DEV/新页面在开发环境可以打开', dev_page)
+    task_ok = check('AI 任务/描述需求后 AI 生成了新页面', gated(state['model_ok'], '模型连接测试没有通过，AI 任务不会成功', task_one))
 
     def source_has(text):
         if not a.control_container:
@@ -217,11 +226,28 @@ def main():
         rc, out = git('grep', '-l', text, '--', 'frontend/src')
         return rc == 0 and bool(out)
 
+    def page_registered():
+        routes = [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])]
+        state['registered'] = ROUTE in routes
+        return ROUTE in routes, '应用页面里有 %s=%s（共 %s 个页面）' % (ROUTE, ROUTE in routes, len(routes))
+    check('AI 任务/新页面已登记到应用列表', gated(task_ok, 'AI 任务没有完成', page_registered))
+
     def dev_code():
         if not a.control_container:
             return False, '没有提供 --control-container'
-        return bool(source_has(TEXT_V1)), '应用代码里有页面文字“%s”=%s' % (TEXT_V1, bool(source_has(TEXT_V1)))
-    check('DEV/AI 写出的代码在应用代码卷里', dev_code)
+        state['in_code'] = bool(source_has(TEXT_V1))
+        return state['in_code'], '应用代码里有页面文字“%s”=%s' % (TEXT_V1, state['in_code'])
+    check('DEV/AI 写出的代码在应用代码卷里', gated(task_ok, 'AI 任务没有完成', dev_code))
+    # 页面确实生成了 = 登记了，并且代码在。下面的“能打开”必须以它为前提：
+    # 应用的 SPA 兜底对任何路径都返回 200，单看状态码的话，页面不存在也会“能打开”
+    state['page_ready'] = bool(task_ok and state.get('registered') and state.get('in_code'))
+
+    def dev_page():
+        if not a.dev:
+            return False, '没有提供 --dev'
+        r = Client(a.dev).get(ROUTE, use_cookies=False)
+        return r.status == 200 and 'text/html' in r.header('content-type'), '开发环境 %s -> HTTP %s（页面已生成；SPA 兜底会让任何路径都返回 200，所以这一项以上面两项为前提）' % (ROUTE, r.status)
+    check('DEV/新页面在开发环境可以打开', gated(state['page_ready'], '页面没有生成（未登记或代码不在）', dev_page))
 
     # ---------------------------------------------------------------- 发布
     def publish():
@@ -240,12 +266,12 @@ def main():
         page = Client(a.prod).get(ROUTE, use_cookies=False)
         return latest.get('status') == 'success' and page.status == 200, \
             '发布状态 %s（%.0f s）；生产环境 %s -> HTTP %s' % (latest.get('status'), time.time() - t0, ROUTE, page.status)
-    check('发布/发布到生产环境成功，生产环境能打开新页面', publish)
+    check('发布/发布到生产环境成功，生产环境能打开新页面', gated(state['page_ready'], '页面没有生成，发布成功也说明不了问题', publish))
 
     def records():
         total = J(c.get('/api/publish/records')).get('total')
         return bool(total), '发布记录 %s 条' % total
-    check('发布/有发布记录', records)
+    check('发布/有发布记录', gated(state['page_ready'], '没有执行发布', records))
 
     # ---------------------------------------------------------------- 版本与回退
     if a.control_container:
@@ -258,7 +284,7 @@ def main():
     def task_two():
         ok, detail = run_task('请把 %s 页面上的文字“%s”改成“%s”，其他都不要动。' % (ROUTE, TEXT_V1, TEXT_V2), 'fresh-install-3')
         return ok, detail
-    check('版本/再让 AI 修改一次已有页面', task_two)
+    t2 = check('版本/再让 AI 修改一次已有页面', gated(state['page_ready'], '第一个页面没有生成，没有可修改的页面', task_two))
 
     def commit_after_edit():
         if not a.control_container:
@@ -271,14 +297,14 @@ def main():
         # 产品原有的行为：自动提交只在 AI 登记了页面 / 技能 / 样式时触发。只改动已有页面、没有重新登记时，改动留在工作区
         return 'WARN', '这次改动没有生成新版本：提交数仍是 %s，工作区有 %s 个未提交的文件。' \
             '产品的自动提交只在 AI 登记了页面 / 技能 / 样式时触发，是否登记取决于模型当次的输出' % (count, len([l for l in dirty.split('\n') if l.strip()]))
-    check('版本/修改已有页面后是否生成了新版本', commit_after_edit)
+    check('版本/修改已有页面后是否生成了新版本', gated(t2, '修改页面的 AI 任务没有完成', commit_after_edit))
 
     def task_three():
         ok, detail = run_task(
             '请在这个应用里再新增一个页面：路由 %s，页面正中显示一行文字“%s”（大号字号即可），并把它登记为应用页面。'
             '不要改动其他页面，不需要安装新的依赖，也不要运行耗时很长的命令。' % (ROUTE2, TEXT_PAGE2), 'fresh-install-4')
         return ok, detail
-    check('版本/再让 AI 新增一个页面', task_three)
+    t3 = check('版本/再让 AI 新增一个页面', gated(state['page_ready'], '第一个页面没有生成', task_three))
 
     def commit_after_add():
         if not a.control_container:
@@ -288,7 +314,7 @@ def main():
         _, subject = git('log', '-1', '--format=%s')
         return int(count or 0) > int(before) and author == 'DevForge Bot' and subject.startswith('feat:'), \
             '提交数 %s → %s；最新提交的作者 %s；说明“%s…”' % (before, count, author, (subject or '')[:24])
-    check('版本/新增页面后自动提交，提交作者是 DevForge Bot', commit_after_add)
+    check('版本/新增页面后自动提交，提交作者是 DevForge Bot', gated(t3, '新增页面的 AI 任务没有完成', commit_after_add))
 
     def checkout():
         if not state.get('head_v1'):
@@ -302,7 +328,7 @@ def main():
         ok = r.status == 200 and J(r).get('success') is True and back is False and kept is True
         return ok, '回退到新增第二个页面之前的那一版（%s）-> HTTP %s；被改过的页面文字已复原=%s；说明“%s”' % (
             state['head_v1'][:7], r.status, back is False and kept is True, (subject or '')[:30])
-    check('版本/回退到上一个版本后被修改的文件复原', checkout)
+    check('版本/回退到上一个版本后被修改的文件复原', gated(t3, '没有第二个页面对应的版本可回退', checkout))
 
     def leftover():
         if not a.control_container:
@@ -312,18 +338,18 @@ def main():
             '第二个页面仍登记在应用列表里=%s；回退本身新增了版本（提交数 %s → %s）' % (
                 TEXT_PAGE2, source_has(TEXT_PAGE2), ROUTE2 in [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])],
                 before, count)
-    check('版本/回退的范围（如实记录）', leftover)
+    check('版本/回退的范围（如实记录）', gated(t3, '没有执行回退', leftover))
 
     if ws:
         ws.close()
-    n = {'PASS': 0, 'FAIL': 0, 'WARN': 0, 'INFO': 0}
+    n = {'PASS': 0, 'FAIL': 0, 'WARN': 0, 'INFO': 0, 'BLOCKED': 0}
     for row in rows:
         n[row['result']] += 1
-    print('\nRESULT pass=%d fail=%d warn=%d info=%d' % (n['PASS'], n['FAIL'], n['WARN'], n['INFO']), flush=True)
+    print('\nRESULT pass=%d fail=%d warn=%d info=%d blocked=%d' % (n['PASS'], n['FAIL'], n['WARN'], n['INFO'], n['BLOCKED']), flush=True)
     if a.json:
         with open(a.json, 'w', encoding='utf-8') as f:
             json.dump({'label': a.label, 'control': a.control, 'rows': rows, 'summary': n}, f, ensure_ascii=False, indent=1)
-    return n['FAIL']
+    return n['FAIL'] + n['BLOCKED']      # 没有执行的检查不能当成通过
 
 
 if __name__ == '__main__':
