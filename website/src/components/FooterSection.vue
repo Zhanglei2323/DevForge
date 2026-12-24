@@ -6,8 +6,8 @@
         <span class="text-white font-semibold">DevForge</span>
       </div>
       <div class="flex items-center gap-6 text-sm">
-        <a href="https://github.com/Zhanglei2323/self-system-next" target="_blank" class="hover:text-white transition-colors">GitHub</a>
-        <a href="https://github.com/Zhanglei2323/self-system-next/blob/feature/product-upgrade/CONTRIBUTING.md" target="_blank" class="hover:text-white transition-colors">参与贡献</a>
+        <a href="https://github.com/Zhanglei2323/DevForge" target="_blank" class="hover:text-white transition-colors">GitHub</a>
+        <a href="https://github.com/Zhanglei2323/DevForge/blob/main/CONTRIBUTING.md" target="_blank" class="hover:text-white transition-colors">参与贡献</a>
         <a href="https://github.com/MaskerPRC/self-system/blob/master/LICENSE" target="_blank" class="hover:text-white transition-colors">MIT License</a>
       </div>
       <div class="text-xs text-ink-500">

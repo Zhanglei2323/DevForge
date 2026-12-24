@@ -50,7 +50,7 @@
 const steps = [
   {
     title: '克隆仓库',
-    code: `git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
+    code: `git clone https://github.com/Zhanglei2323/DevForge.git
 cd DevForge`,
   },
   {

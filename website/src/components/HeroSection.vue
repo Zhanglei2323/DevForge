@@ -23,7 +23,7 @@
            class="px-8 py-3.5 rounded-xl bg-brand-500 text-white font-semibold text-lg hover:bg-brand-600 transition-colors shadow-lg shadow-brand-500/25">
           快速开始
         </a>
-        <a href="https://github.com/Zhanglei2323/self-system-next" target="_blank"
+        <a href="https://github.com/Zhanglei2323/DevForge" target="_blank"
            class="px-8 py-3.5 rounded-xl bg-ink-100 text-ink-700 font-semibold text-lg hover:bg-ink-200 transition-colors">
           查看源码
         </a>

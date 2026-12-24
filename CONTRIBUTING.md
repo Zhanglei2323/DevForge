@@ -40,7 +40,7 @@ description: 简短描述这个技能做什么
 
 ```bash
 # 克隆项目
-git clone https://github.com/<你的账号>/self-system-next.git DevForge
+git clone https://github.com/<你的账号>/DevForge.git DevForge
 cd DevForge
 
 # 安装依赖

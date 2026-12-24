@@ -122,7 +122,7 @@ flowchart LR
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
+git clone https://github.com/Zhanglei2323/DevForge.git
 cd DevForge
 
 # 2. 一键安装（首次需要几分钟到十几分钟，主要是构建镜像）

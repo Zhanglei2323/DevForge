@@ -122,7 +122,7 @@ On a fresh Ubuntu 24.04 server, as a user with sudo (or as root):
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Zhanglei2323/self-system-next.git DevForge
+git clone https://github.com/Zhanglei2323/DevForge.git
 cd DevForge
 
 # 2. One-command install (the first run takes several minutes, mostly building images)
