@@ -328,6 +328,3 @@ DevForge 让 AI 在你的服务器上执行命令，请按下面的要点部署�
 - **应用接口默认没有鉴权。** AI 写出的应用如果包含数据接口，要让 AI 加上登录与权限校验；在它补上之前，用「应用访问密码」或 `.env` 里的应用级登录（`APP_AUTH_*`）挡在前面。公网入口对自带的示例应用 `/todo-list` 已经这样做。
 - **保护密钥。** `.env`（管理员密码、内部令牌）、`claude-home` 数据卷（模型密钥）和 `deploy/backup.sh` 生成的备份都含敏感信息：权限保持最小，不要提交到 Git，不要经明文通道传输。
 
-## 许可
-
-本项目基于 [MaskerPRC/self-system](https://github.com/MaskerPRC/self-system)（MIT License）二次开发，保留了原作者的版权声明与许可条款，见 [LICENSE](LICENSE)。本项目自身的发布与授权方式尚未正式声明；在所有者明确说明之前，请不要再分发本仓库。
