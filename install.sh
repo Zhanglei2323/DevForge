@@ -258,13 +258,28 @@ fi
 STEP_NO=4; STEP="检查端口"; say "4. $STEP"
 BIND=$(getenv BIND_HOST); BIND=${BIND:-0.0.0.0}; [ "$BIND" != "localhost" ] || BIND=127.0.0.1
 PREFIX=$(getenv CONTAINER_PREFIX); PREFIX=${PREFIX:-digital-avatar}
-# 我们自己上一次安装的容器正占着端口：重建容器时会让出来，不算冲突
-OURS=" $(dc ps -a --format '{{.Names}}' | grep -E "^${PREFIX}-(control|app-dev|app-prod)$" | while read -r n; do dc port "$n" 2>/dev/null | awk -F: '{print $NF}'; done | tr '\n' ' ' || true)"      # 没有自己的容器时 grep 返回非零，属于正常情况
-taken() {   # $1=端口：有人在这个端口上监听，并且会挡住 BIND 地址上的监听（监听在任意地址，或正好在 BIND 上）
+PROJECT=$(getenv COMPOSE_PROJECT_NAME); PROJECT=$(echo "${PROJECT:-$(basename "$ROOT")}" | tr 'A-Z' 'a-z')      # 与 deploy/02-build.sh 同样的规则
+# 本项目（同一个 COMPOSE_PROJECT_NAME）已有的容器正占着端口：重建容器时会让出来，不算冲突。
+# 必须按 compose 项目名判断，不能按容器名前缀——同一台机器上另一套安装往往用着相同的默认前缀，
+# 按前缀判断会把它占用的端口当成自己的，端口检查形同虚设
+MINE=$(dc ps -a --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Names}}' 2>/dev/null | tr '\n' ' ' || true)   # 空格分隔的容器名列表
+OURS=" $(printf '%s\n' $MINE | while read -r n; do
+    if [ -n "$n" ]; then dc port "$n" 2>/dev/null | awk -F: '{print $NF}' || true; fi      # 还没有自己的容器时不能让循环以非零结束
+done | tr '\n' ' ')"
+# 这三个容器名已经属于另一套安装：compose 启动时会因“容器名已存在”失败。在构建镜像之前就说清楚
+FOREIGN=""
+for s in control app-dev app-prod; do
+    n="${PREFIX}-${s}"
+    case " $MINE " in *" $n "*) continue ;; esac
+    if dc inspect "$n" >/dev/null 2>&1; then FOREIGN="$FOREIGN $n"; fi
+done
+[ -z "$FOREIGN" ] || die "容器名${FOREIGN} 已经属于这台机器上的另一套安装（不是 compose 项目 $PROJECT 的）。同一台机器上要装第二套，请编辑 .env：把 CONTAINER_PREFIX 换成别的前缀、COMPOSE_PROJECT_NAME 换成别的项目名，并把四个端口换成空闲的，然后重新执行本脚本"
+taken() {   # $1=端口：有人在这个端口上监听，并且会挡住 BIND 地址上的监听
     ss -ltnH 2>/dev/null | awk -v p="$1" -v b="$BIND" '{
         a=$4; n=split(a, ch, ":"); if (ch[n] != p) next
         host=substr(a, 1, length(a) - length(ch[n]) - 1)
-        if (host=="0.0.0.0" || host=="[::]" || host=="*" || host==b) f=1
+        # 对方监听在任意地址，或正好与 BIND 同地址，或 BIND 自己就是任意地址（此时同一端口的任何监听都会挡住它）
+        if (host=="0.0.0.0" || host=="[::]" || host=="*" || host==b || b=="0.0.0.0" || b=="[::]" || b=="*") f=1
     } END {exit !f}'
 }
 BUSY=""
