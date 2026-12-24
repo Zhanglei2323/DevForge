@@ -29,6 +29,7 @@ PORT=${SECURITY_LAB_PORT:-42690}
 DATA_MB=${SECURITY_LAB_DATA_MB:-64}
 RUN_DIR="$ROOT/deploy/.run"
 ENV_FILE="$RUN_DIR/security-lab.env"
+. "$ROOT/deploy/bin/envget.sh"   # envget：按 Docker Compose 的规则读取 env 文件（去掉行内注释）
 
 dc() {
     if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi
@@ -61,7 +62,7 @@ case "${1:-}" in
         --tmpfs /home/claude/.claude:rw,size=16m \
         --tmpfs /app/data:rw,size=${DATA_MB}m,mode=1777 \
         -e AUTH_USERNAME=sslab \
-        -e "AUTH_PASSWORD=$(awk -F= '$1=="AUTH_PASSWORD"{print $2}' "$ENV_FILE")" \
+        -e "AUTH_PASSWORD=$(envget AUTH_PASSWORD "$ENV_FILE")" \
         -e INTERNAL_API_TOKEN=lab-internal-token \
         -e APP_CONTAINER_NAME=security-lab-no-such-container \
         -e APP_PROD_CONTAINER_NAME=security-lab-no-such-container \

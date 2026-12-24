@@ -7,13 +7,14 @@
 #  和"被回收的进程结束之后要从进程表里消失"这一检查的预期一致。
 #
 #  用法：
-#    bash deploy/tests/server_unit_test.sh                    # 测试当前镜像 self-system-control:latest
+#    bash deploy/tests/server_unit_test.sh                    # 测试当前安装的控制镜像（名称按 .env 的 COMPOSE_PROJECT_NAME 推导，默认 devforge-control:latest）
 #    bash deploy/tests/server_unit_test.sh <镜像>             # 测试指定镜像
 #  退出码 = 失败数。
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-IMAGE=${1:-self-system-control:latest}
+. "$ROOT/deploy/bin/envget.sh"   # project_image：默认镜像名按安装目录的 .env 推导（<项目名>-control），不写死某一台机器上的项目名
+IMAGE=${1:-$(project_image "$ROOT" control):latest}
 
 dc() {
     if docker ps -q >/dev/null 2>&1; then docker "$@"; else "$ROOT/deploy/bin/dkr" "$@"; fi

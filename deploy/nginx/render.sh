@@ -15,7 +15,8 @@ TEMPLATE="$ROOT/deploy/nginx/self-system.conf"
 OUT=${1:?用法: render.sh <输出文件>}
 LISTEN_HOST=${LISTEN_HOST:-127.0.0.1}
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env" 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 port() { local v; v="$(getenv "$1")"; [ -n "$v" ] || v="$2"; echo "$v"; }
 
 for k in CONTROL_PORT APP_FRONTEND_PORT APP_PROD_PORT; do

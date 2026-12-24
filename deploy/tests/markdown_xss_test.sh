@@ -19,7 +19,7 @@
 #  不进入项目依赖，也不进入镜像；测试运行时不联网。
 #
 #  用法：
-#    bash deploy/tests/markdown_xss_test.sh                       # 测试当前镜像 self-system-control:latest
+#    bash deploy/tests/markdown_xss_test.sh                       # 测试当前安装的控制镜像（名称按 .env 推导，默认 devforge-control:latest）
 #    bash deploy/tests/markdown_xss_test.sh <镜像>                # 测试指定镜像
 #    bash deploy/tests/markdown_xss_test.sh <镜像> --baseline     # 第 1、2 个脚本只记录 TASK-04B 之前实现在同样输入下的表现
 #                                                                      （其余脚本不认这个参数，对任何镜像都用同一标准判定；
@@ -29,7 +29,8 @@
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-IMAGE=${1:-self-system-control:latest}
+. "$ROOT/deploy/bin/envget.sh"   # project_image：默认镜像名按安装目录的 .env 推导（<项目名>-control），不写死某一台机器上的项目名
+IMAGE=${1:-$(project_image "$ROOT" control):latest}
 BASELINE=${2:-}
 JSDOM_VERSION=26.1.0
 DEPS="$ROOT/deploy/.run/test-deps"

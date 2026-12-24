@@ -80,7 +80,7 @@ DevForge 数据卷备份
 项目名（数据卷前缀）: $PROJECT
 Docker: $(dc version --format '{{.Server.Version}}' 2>/dev/null) / Compose $(dc compose version --short 2>/dev/null)
 部署仓库提交: $(git rev-parse --short HEAD 2>/dev/null || echo 未知)（分支 $(git branch --show-current 2>/dev/null || echo 未知)；未提交改动 $(git status --short 2>/dev/null | wc -l) 项）
-镜像: control $(dc image inspect -f '{{.Id}}' self-system-control 2>/dev/null | cut -c8-19) / app $(dc image inspect -f '{{.Id}}' self-system-app-dev 2>/dev/null | cut -c8-19)
+镜像: control $(dc image inspect -f '{{.Id}}' "${PROJECT}-control" 2>/dev/null | cut -c8-19) / app $(dc image inspect -f '{{.Id}}' "${PROJECT}-app-dev" 2>/dev/null | cut -c8-19)
 恢复方法: 见 deploy/README.md「备份与恢复」（deploy/restore.sh）。.env 不在备份内。
 EOF
 )

@@ -36,7 +36,8 @@ run_in() {
 }
 
 [ -d "$ORIG/website/dist" ] || { echo "找不到原始产物目录: $ORIG/website/dist" >&2; exit 1; }
-PROJECT=$(awk -F= '$1=="COMPOSE_PROJECT_NAME"{print $2; exit}' "$ROOT/.env"); PROJECT=${PROJECT:-$(basename "$ROOT")}
+. "$ROOT/deploy/bin/envget.sh"   # envget：按 Docker Compose 的规则读取 .env（去掉行内注释）
+PROJECT=$(envget COMPOSE_PROJECT_NAME "$ROOT/.env"); PROJECT=${PROJECT:-$(basename "$ROOT")}
 dc ps -q >/dev/null
 for img in "$PROJECT-control:latest" "$PROJECT-app-dev:latest"; do
     dc image inspect "$img" >/dev/null 2>&1 || { echo "缺少镜像 $img，请先执行 deploy/02-build.sh" >&2; exit 1; }

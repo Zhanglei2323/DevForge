@@ -20,7 +20,7 @@
  *
  * 用法：与 markdown_xss_test.sh 里的三个脚本相同的环境，单独运行本文件（不在那个 shell 脚本的流程里）：
  *   docker run --rm --network none -v "$PWD/deploy/tests:/tests:ro" -v "$PWD/deploy/.run/test-deps/node_modules:/test-deps/node_modules:ro" \
- *     --entrypoint node self-system-control:<标签> --no-warnings --experimental-vm-modules /tests/frontend_visual_edit_test.mjs
+ *     --entrypoint node <项目名>-control:<标签> --no-warnings --experimental-vm-modules /tests/frontend_visual_edit_test.mjs
  * 退出码 = 失败数。
  */
 import { launch, flush, sleep, send, record, finish, type } from './frontend_harness.mjs';

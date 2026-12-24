@@ -49,3 +49,13 @@ envget() {
         }
     ' "$2" 2>/dev/null || true
 }
+
+# 本项目某个服务镜像的名称（不带标签）：<COMPOSE_PROJECT_NAME 或仓库目录名，均为小写>-<服务名>
+# 与 deploy/02-build.sh 给镜像起名的规则一致。测试脚本用它做默认镜像名，不再写死某一台机器上的项目名。
+#      project_image "$ROOT" control      →  devforge-control
+project_image() {   # $1=仓库目录 $2=服务名（control / app-dev / app-prod）
+    local p
+    p=$(envget COMPOSE_PROJECT_NAME "$1/.env")
+    p=$(echo "${p:-$(basename "$1")}" | tr 'A-Z' 'a-z')
+    printf '%s-%s' "$p" "$2"
+}

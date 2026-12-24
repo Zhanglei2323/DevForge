@@ -22,7 +22,8 @@ LISTEN_HTTP=${LISTEN_HTTP:-80}
 LISTEN_HTTPS=${LISTEN_HTTPS:-443 ssl}
 ACME_WEBROOT=${ACME_WEBROOT:-/var/www/letsencrypt}
 
-getenv() { awk -v k="$1" -F= '$1==k{sub(/^[^=]*=/,""); print; exit}' "$ROOT/.env" 2>/dev/null; }
+. "$ROOT/deploy/bin/envget.sh"   # getenv：按 Docker Compose 的规则读取 .env（去掉行内注释）
+getenv() { envget "$1" "$ROOT/.env"; }
 
 # 三个域名：只在 .env 的 PUBLIC_DOMAIN_* 里配置（非敏感的部署配置）
 for k in PUBLIC_DOMAIN_CONTROL PUBLIC_DOMAIN_APP_DEV PUBLIC_DOMAIN_APP_PROD; do

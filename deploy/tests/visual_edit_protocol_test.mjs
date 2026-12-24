@@ -14,7 +14,7 @@
  * 用法（一次性容器，无网络、无 docker.sock；在仓库根目录执行）：
  *   ./deploy/bin/dkr run --rm --network none --memory 300m --entrypoint node \
  *     -v "$PWD/deploy/tests:/tests:ro" -v "$PWD/control/frontend/src/utils:/utils:ro" \
- *     self-system-control:<标签> --test /tests/visual_edit_protocol_test.mjs
+ *     <项目名>-control:<标签> --test /tests/visual_edit_protocol_test.mjs
  * 本机有 node 时也可以直接运行：node --test deploy/tests/visual_edit_protocol_test.mjs
  */
 import test from 'node:test'

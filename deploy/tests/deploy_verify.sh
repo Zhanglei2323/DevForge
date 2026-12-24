@@ -3,7 +3,7 @@
 #  部署核对：运行中的控制容器里跑的，是不是测试过的那一份代码
 #
 #  检查四件事（全部只读）：
-#    1. 控制容器正在使用的镜像 = self-system-control:latest（= 刚构建并测试过的镜像）
+#    1. 控制容器正在使用的镜像 = <项目名>-control:latest（按 .env 推导）（= 刚构建并测试过的镜像）
 #    2. 容器里的服务端文件 与 工作区里本次改动的服务端文件 逐个校验和一致
 #    3. 容器里的前端构建产物 与 记录下来的那份（dist-sums，从测试过的镜像里取的）逐文件一致
 #    4. 服务健康，模型 CLI 版本正确
@@ -19,7 +19,8 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 CONTROL=${1:-${CONTROL_CONTAINER:-digital-avatar-control}}
-IMAGE=self-system-control:latest
+. "$ROOT/deploy/bin/envget.sh"   # project_image：默认镜像名按安装目录的 .env 推导（<项目名>-control），不写死某一台机器上的项目名
+IMAGE=$(project_image "$ROOT" control):latest
 DIST_SUMS=${DIST_SUMS:-$ROOT/deploy/.run/dist-sums-final.txt}
 PORT=${CONTROL_PORT:-42617}
 

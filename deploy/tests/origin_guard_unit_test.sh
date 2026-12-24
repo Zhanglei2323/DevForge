@@ -12,7 +12,8 @@
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-IMAGE=${1:-self-system-control:latest}
+. "$ROOT/deploy/bin/envget.sh"   # project_image：默认镜像名按安装目录的 .env 推导（<项目名>-control），不写死某一台机器上的项目名
+IMAGE=${1:-$(project_image "$ROOT" control):latest}
 MODE=${2:-}
 
 dc() {
