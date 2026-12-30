@@ -40,7 +40,7 @@ const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const SRC_DIR = path.join(APP_DIR, 'frontend/src'), SERVER_DIR = path.join(APP_DIR, 'server'), ICON_DIR = path.join(APP_DIR, 'frontend/public/pwa-icons');
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
 
-/** 生产环境的状态与发布。隔离环境里没有 docker，测试时会把这两个函数换成替身（见 deploy/tests 相关脚本） */
+/** 生产环境的状态与发布。隔离环境里没有 docker，测试时会把这两个函数换成替身（见 deploy/tests/app_purge_test.mjs） */
 export const removalHooks = {
   prodStatus: () => getAppProdStatus(),
   publish: () => startPublish({ trigger: 'console' })
@@ -230,9 +230,11 @@ function collectBackups({ files, dataFiles, analysis, rel }) {
   return { backups, danglingBefore };
 }
 
-function prepareBackups(plan) {
+// dataFiles 由调用方算好传进来：collectBackups 要逐个核对并备份这些数据文件，漏传会让每一次彻底删除都在这里报错
+// （已知问题第 102 项）。回归测试：deploy/tests/app_purge_test.mjs
+function prepareBackups(plan, dataFiles) {
   try {
-    return collectBackups(plan);
+    return collectBackups({ ...plan, dataFiles });
   } catch (error) {
     if (error && error.status) throw error;          // refuse() 给出的原因本来就是写给用户看的
     throw refuse(`检查要删除的文件时出错（${(error && (error.code || error.message)) || '未知原因'}）：没有删除任何东西`);
@@ -243,7 +245,7 @@ async function apply(plan, deleteData) {
   const { page, analysis, repo, files, rel } = plan;
   // 用户勾选了“同时删除业务数据”时，要一起删除的数据文件（主文件和它的配套文件）；没有勾选时为空
   const dataFiles = deleteData ? plan.data.flatMap((d) => [d.file, ...d.sidecars]) : [];
-  const { backups, danglingBefore } = prepareBackups(plan);
+  const { backups, danglingBefore } = prepareBackups(plan, dataFiles);
   const state = { backups, dirs: [], headBefore: repo.head, committed: null };
   let extraInCommit = [];
   try {
