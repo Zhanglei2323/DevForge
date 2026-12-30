@@ -292,8 +292,10 @@ check_control() {
     pw=$(openssl rand -hex 16); token=$(openssl rand -hex 16)
     ( umask 077; printf 'AUTH_USERNAME=release-check\nAUTH_PASSWORD=%s\nINTERNAL_API_TOKEN=%s\nGIT_AUTO_PUSH=false\nAPP_CONTAINER_NAME=none\nAPP_PROD_CONTAINER_NAME=none\n' "$pw" "$token" > "$STATE/check-control.env" )
     CLEAN+=("rm -f '$STATE/check-control.env'" "rm -f '$STATE/check-headers.txt'" "dc rm -f $name")
+    # 启动命令本身失败了（例如同名容器还在）就按“没有启动”处理，不往下查端口和日志 —— 那样会把别的容器的状态当成它的
     dc run -d --name "$name" --label "devforge.release-check=$ID" --env-file "$STATE/check-control.env" \
-        -p 127.0.0.1::3000 --tmpfs /app/app:rw,size=16m,mode=1777 --tmpfs /app/data:rw,size=64m,mode=1777 "$img" >/dev/null
+        -p 127.0.0.1::3000 --tmpfs /app/app:rw,size=16m,mode=1777 --tmpfs /app/data:rw,size=64m,mode=1777 "$img" >/dev/null \
+        || { fail_check "候选控制台没有启动：启动它的命令没有成功，原因见上面 docker 的报错" "$name"; return 1; }
     port=$(dc port "$name" 3000/tcp 2>/dev/null | head -n1); port=${port##*:}
     [ -n "$port" ] || { fail_check "候选控制台没有启动（没有映射出端口）" "$name"; return 1; }
     base="127.0.0.1:$port"
@@ -311,18 +313,32 @@ check_control() {
     ok "候选控制台：能启动，登录页正常，能登录并读到需要登录的接口"
 }
 
-# 健康检查：候选应用镜像。$2=dev（开发入口）或 prod（生产入口）。用临时数据卷，不挂线上的代码卷
+# 健康检查：候选应用镜像。$2=dev（开发入口）或 prod（生产入口）。
+# 每检查完一个入口，就把它的临时容器和数据卷清掉：两个入口不同时占内存（小内存的机器上两个候选容器一起跑会挤）；
+# 没通过时的日志在这之前已经写进 check-failed.log
 check_app() {
-    local img=$1 mode=$2 name="${PREFIX}-release-check-app-$ID" vol="${PROJECT}-release-check-app-$ID" web api
+    local rc=0 name="${PREFIX}-release-check-app-$ID-$2" vol="${PROJECT}-release-check-app-$ID-$2"
+    check_app_one "$@" || rc=$?
+    dc rm -f "$name" >/dev/null 2>&1 || true
+    dc volume rm "$vol" >/dev/null 2>&1 || true
+    return $rc
+}
+# 起一个临时容器检查一个入口，用临时数据卷，不挂线上的代码卷。
+# 开发入口和生产入口各起一个，容器名和数据卷名都带上入口（TASK-12 验收时遇到：两次检查用同一个名字，第二次启动失败，
+# 发布永远过不了健康检查）
+check_app_one() {
+    local img=$1 mode=$2 web api name vol
+    # （分两行写：同一条 local 里右边的赋值看不到左边刚赋的值）
+    name="${PREFIX}-release-check-app-$ID-$mode"; vol="${PROJECT}-release-check-app-$ID-$mode"
     CLEAN+=("dc rm -f $name" "dc volume rm $vol")
     dc volume create --label "devforge.release-check=$ID" "$vol" >/dev/null
     if [ "$mode" = "prod" ]; then
         dc run -d --name "$name" --label "devforge.release-check=$ID" --memory 900m -v "$vol:/app" \
-            -e CONTROL_BACKEND_URL=http://127.0.0.1:9 -p 127.0.0.1::3001 --entrypoint /entrypoint-prod.sh "$img" >/dev/null
+            -e CONTROL_BACKEND_URL=http://127.0.0.1:9 -p 127.0.0.1::3001 --entrypoint /entrypoint-prod.sh "$img"
     else
         dc run -d --name "$name" --label "devforge.release-check=$ID" --memory 900m -v "$vol:/app" \
-            -e CONTROL_BACKEND_URL=http://127.0.0.1:9 -p 127.0.0.1::5174 -p 127.0.0.1::3001 "$img" >/dev/null
-    fi
+            -e CONTROL_BACKEND_URL=http://127.0.0.1:9 -p 127.0.0.1::5174 -p 127.0.0.1::3001 "$img"
+    fi >/dev/null || { fail_check "候选应用容器（$mode）没有启动：启动它的命令没有成功，原因见上面 docker 的报错" "$name"; return 1; }
     api=$(dc port "$name" 3001/tcp 2>/dev/null | head -n1); api=${api##*:}
     [ -n "$api" ] || { fail_check "候选应用容器没有启动（没有映射出端口）" "$name"; return 1; }
     if [ "$mode" = "dev" ]; then

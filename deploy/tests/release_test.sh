@@ -11,7 +11,7 @@
 #
 #    安装目录            这套实例的安装目录（里面有 .env，三个服务都在运行）。它必须是 git 检出：
 #                        构建模式的用例从它的 HEAD 发布，install.sh 的用例会临时把它检出到上一个提交再切回来
-#    --fast              发布时加 --skip-app-check（跳过应用镜像的健康检查，省几分钟；切换之后的检查不变）
+#    --fast              发布时加 --skip-app-check（跳过应用镜像的健康检查，省几分钟；切换之后的检查不变）。R4b 不受影响
 #    --skip-install-guard 不跑 R9（安装目录里的 install.sh 是没有防降级检查的旧版本时用）
 #    --skip-busy         不跑 R11、R12（控制台里有没有正在执行的 AI 任务）
 #
@@ -27,6 +27,8 @@
 #    R2  健康检查通不过（控制台的候选镜像起不来）：发布失败，线上没有任何变化；临时容器、临时数据卷、候选标签都清掉了
 #    R3  同上，加 --keep-candidate：候选标签保留着
 #    R4  用已有的镜像发布成功：回滚点、发布记录、CURRENT、status 都对；发布之前创建的数据还在
+#    R4b 不跳过应用镜像的健康检查（--fast 也不跳过这一步）：开发入口、生产入口各起一个临时容器检查，都通过；临时资源都清掉了
+        （TASK-12 验收时发现两次检查用同一个容器名，第二次启动失败，不跳过的发布从来过不了这一步）
 #    R5  构建模式：把 HEAD 导出到独立的目录（里面没有 .env）再构建，发布成功，记录里的提交号对得上
 #    R6  发布另一个版本的镜像，再 rollback：三个容器都回到发布之前的镜像；回滚本身也留了回滚点
 #    R7  切换之后有服务一起来就退出：自动回到回滚点，线上恢复；没有通过的候选镜像保留为 failed-<编号>。两种情况：
@@ -284,6 +286,23 @@ marker_there || rb=0
 case "$out" in *发布成功*) ;; *) rb=0 ;; esac
 record "R4 用已有的镜像发布成功：回滚点、发布记录、CURRENT、status；发布前的数据还在" "$([ "$rc" = 0 ] && [ "$rb" = 1 ] && echo 1 || echo 0)" \
     "退出码 $rc；回滚点、发布记录、CURRENT、status 都对=$rb；记录 $(record_result "$ID4")"
+
+# ---- R4b --------------------------------------------------------------------------------------------------------
+# 不跳过应用镜像的健康检查：应用镜像的开发入口和生产入口各起一个临时容器检查。其他用例在 --fast 下跳过这一步，
+# 这一个用例始终做（TASK-12 验收时发现：两次检查用同一个容器名，第二次启动失败，不跳过的发布从来过不了这一步）
+rl r4b-app-check --images "$(image_of control):latest" "$VARIANT-app" --yes
+ID4B=$(release_id "$out")
+rb=1; [ "$rc" = 0 ] || rb=0
+case "$out" in *'候选应用镜像（开发模式）'*) ;; *) rb=0 ;; esac
+case "$out" in *'候选应用镜像（生产模式）'*) ;; *) rb=0 ;; esac
+case "$out" in *'跳过应用镜像的健康检查'*) rb=0 ;; esac            # 这一次不能跳过
+left=$(dc ps -a --filter label=devforge.release-check --format '{{.Names}}' | wc -l)
+leftvol=$(dc volume ls --format '{{.Name}}' | grep -c "release-check" || true)
+[ "$left" = 0 ] && [ "$leftvol" = 0 ] || rb=0
+[ "$(record_result "$ID4B")" = switched ] || rb=0
+marker_there || rb=0
+record "R4b 不跳过应用镜像的健康检查：开发入口、生产入口都检查并通过，检查用的临时容器和数据卷都清掉了，发布成功" "$rb" \
+    "退出码 $rc；两个入口的检查都做了=$([ "$rb" = 1 ] && echo 1 || echo 0)；残留的临时容器 $left 个、临时数据卷 $leftvol 个；记录 $(record_result "$ID4B")"
 
 # ---- R5 ---------------------------------------------------------------------------------------------------------
 HEAD0=$(git -C "$INSTALL" rev-parse HEAD 2>/dev/null || true)

@@ -7,6 +7,7 @@
 #    recorded_commit_for_images   用现成镜像发布时，这组镜像是从哪个提交构建的
 #    install_refusal（install.sh）  在一个安装目录里重新构建会不会把线上换回旧版本
 #    image-id.sh 的三个函数        线上正在运行的是哪个镜像（按内容，即平台清单的摘要）、给回滚点标签找一份现存的镜像；用一个假的 docker 测
+#    check_app / check_control（release.sh）  健康检查的临时容器：开发入口和生产入口是两个容器；启动命令失败时如实说“没有启动”；用一个假的 dc 测
 #  用法：bash deploy/tests/release_unit_test.sh        退出码 = 失败数
 # =============================================================================
 set -uo pipefail
@@ -265,6 +266,103 @@ reset_fake; ( set -e; x=$(image_manifest no-such:image); y=$(rollback_source dev
 reset_fake; image_manifest no-such:image >/dev/null; t '镜像内容：镜像不存在时退出码是 0' 0 "$?"
 reset_fake; rollback_source devforge-control ctr1 "$M_NEW" >/dev/null; t '回滚点来源：找不到时退出码是 0' 0 "$?"
 reset_fake; running_manifest no-such-ctr >/dev/null; t '容器内容：容器不存在时退出码是 0' 0 "$?"
+
+# ---- release.sh 的健康检查：候选应用镜像的两个入口 ----------------------------------------------------------------------------
+# check_app、check_control、fail_check 写在 release.sh 里面。这里把这三个函数原样取出来执行，用一个假的 dc 模拟 docker compose：
+# 记住启动过哪些名字的容器，同一个名字不能启动第二次（与真实的 docker 一致）；可以指定启动哪一个时失败。
+# 这一段只看“容器起不起得来、名字和数据卷用得对不对”：就绪等待、页面检查一律当作成功
+# （TASK-12 验收时遇到：开发入口和生产入口的检查用同一个容器名，第二次启动失败，发布永远过不了健康检查）
+RELEASE_SH="$HERE/../release.sh"
+for fn in fail_check check_control check_app check_app_one; do
+    eval "$(sed -n "/^${fn}() {/,/^}/p" "$RELEASE_SH")"
+    type "$fn" >/dev/null 2>&1 || { echo "没能从 release.sh 里取出 $fn 函数" >&2; exit 2; }
+done
+RUN="$TMP/check-running"; VOLS="$TMP/check-volumes"; RUNS="$TMP/check-runs"; NOTES=(); FAIL_RUN='' LOG=ok      # LOG=ok | fallback | buildfail：生产入口容器的日志
+reset_check() {     # 每个用例从“没有启动任何检查容器”开始
+    : > "$RUN"; : > "$VOLS"; : > "$RUNS"; NOTES=(); FAIL_RUN=''; LOG=ok; CLEAN=()
+    STATE="$TMP/check-state"; rm -rf "$STATE"; mkdir -p "$STATE"
+    # PREFIX、PROJECT 由取出来的 check_app / check_control 使用
+    # shellcheck disable=SC2034
+    PREFIX=digital-avatar
+    ID=20990101-000000
+    # shellcheck disable=SC2034
+    PROJECT=devforge
+}
+ok() { NOTES+=("OK $*"); }
+warn() { NOTES+=("WARN $*"); }
+wait_url() { return 0; }
+page_ok() { return 0; }
+curl() { return 1; }
+dc() {
+    local a=$1; shift
+    local i name=''
+    case "$a" in
+        volume) [ "$1" = create ] || return 1; printf '%s\n' "${*: -1}" >> "$VOLS" ;;
+        run)    for ((i = 1; i <= $#; i++)); do [ "${!i}" = --name ] && { i=$((i + 1)); name=${!i}; }; done
+                [ -n "$name" ] || return 1
+                if grep -qx "$name" "$RUN"; then printf 'Error response from daemon: Conflict. The container name "%s" is already in use\n' "$name" >&2; return 125; fi
+                [ "$name" != "$FAIL_RUN" ] || return 125
+                printf '%s\n' "$name" >> "$RUN"; printf '%s\n' "$*" >> "$RUNS" ;;
+        port)   grep -qx "$1" "$RUN" || return 1
+                case "$2" in 3001/tcp) echo "127.0.0.1:33001" ;; 5174/tcp) echo "127.0.0.1:35174" ;; 3000/tcp) echo "127.0.0.1:33000" ;; *) return 1 ;; esac ;;
+        # 容器的日志按它是怎么启动的来说：用生产入口脚本启动的才有“生产模式”那一行（与真实的两个入口一致）
+        logs)   grep -qx "$1" "$RUN" || return 1
+                if ! grep -q -- "--name $1 .*--entrypoint /entrypoint-prod.sh" "$RUNS"; then printf '[启动] 应用后端 - 开发模式 (Port 3001)...\n'
+                elif [ "$LOG" = fallback ]; then printf '[错误] 前端构建失败，退出码: 1\n[回退] 将以开发模式启动...\n[启动] 应用后端 - 开发模式 (Port 3001)...\n'
+                elif [ "$LOG" = buildfail ]; then printf '[构建] 构建前端生产版本...\n[错误] 前端构建失败，退出码: 1\n[启动] 应用后端 - 生产模式 (Port 3001)...\n'
+                else printf '[启动] 应用后端 - 生产模式 (Port 3001)...\n'; fi ;;
+        rm)     [ -f "$RUN" ] && sed -i "/^$2\$/d" "$RUN"; return 0 ;;
+        *)      return 1 ;;
+    esac
+    return 0
+}
+notes() { [ "${#NOTES[@]}" -gt 0 ] && printf '%s\n' "${NOTES[@]}"; return 0; }
+reset_check; dc run -d --name x a >/dev/null 2>&1; dc run -d --name x a >/dev/null 2>&1
+t '健康检查（测试自己的前提）：假的 dc 里同一个容器名不能启动第二次' 125 "$?"
+
+reset_check
+check_app test-image dev; r1=$?; check_app test-image prod; r2=$?
+t '健康检查：开发入口、生产入口先后检查，两次都通过' '0 0' "$r1 $r2"
+started() { sed -n 's/^.*--name \([^ ]*\) .*$/\1/p' "$RUNS" | sort | tr '\n' ' ' | sed 's/ $//'; }      # 启动过的检查容器（按启动命令里的 --name）
+t '健康检查：两次检查启动的是两个不同的容器（名字带上入口）' "digital-avatar-release-check-app-$ID-dev digital-avatar-release-check-app-$ID-prod" "$(started)"
+t '健康检查：每个入口检查完就清掉它的临时容器（两个入口不同时占内存）' '' "$(cat "$RUN")"
+t '健康检查：两个临时数据卷的名字也不同' "devforge-release-check-app-$ID-dev devforge-release-check-app-$ID-prod" "$(sort "$VOLS" | tr '\n' ' ' | sed 's/ $//')"
+prod_run=$(grep -- '--entrypoint /entrypoint-prod.sh' "$RUNS"); dev_run=$(grep -v -- '--entrypoint' "$RUNS")
+t '健康检查：生产入口那一次用生产入口脚本启动，不映射开发端口' 'yes' "$([ -n "$prod_run" ] && [ "${prod_run#*5174}" = "$prod_run" ] && echo yes)"
+t '健康检查：开发入口那一次映射了开发端口，不用生产入口脚本' 'yes' "$([ -n "$dev_run" ] && [ "${dev_run#*5174}" != "$dev_run" ] && echo yes)"
+t '健康检查：两个临时容器、两个临时数据卷都记进了要清理的清单' 4 "$(printf '%s\n' "${CLEAN[@]}" | grep -cx -e "dc rm -f digital-avatar-release-check-app-$ID-dev" -e "dc rm -f digital-avatar-release-check-app-$ID-prod" -e "dc volume rm devforge-release-check-app-$ID-dev" -e "dc volume rm devforge-release-check-app-$ID-prod")"
+t '健康检查：都通过时没有告警' 0 "$(notes | grep -c '^WARN')"
+t '健康检查：两个入口的检查各报一次通过' 2 "$(notes | grep -c '^OK 候选应用镜像')"
+t '健康检查：生产入口那一次的结论里写明“以生产模式启动”' 'yes' "$([ -n "$prod_run" ] && grep -q '^OK 候选应用镜像（生产模式）' <<<"$(notes)" && echo yes)"
+
+reset_check; FAIL_RUN="digital-avatar-release-check-app-$ID-prod"
+check_app test-image prod; rc=$?; first=${NOTES[0]-}
+t '健康检查：生产入口的检查容器启动失败：这一项不通过' 1 "$rc"
+t '健康检查：生产入口的检查容器启动失败：原因如实说“没有启动”（不拿别的容器的日志说成“没有以生产模式启动”）' 'yes' "$([[ "$first" == 'WARN 候选应用容器（prod）没有启动：启动它的命令没有成功'* ]] && echo yes)"
+reset_check; FAIL_RUN="digital-avatar-release-check-app-$ID-dev"
+check_app test-image dev; rc=$?; first=${NOTES[0]-}
+t '健康检查：开发入口的检查容器启动失败：这一项不通过' 1 "$rc"
+t '健康检查：开发入口的检查容器启动失败：原因如实说“没有启动”' 'yes' "$([[ "$first" == 'WARN 候选应用容器（dev）没有启动：启动它的命令没有成功'* ]] && echo yes)"
+reset_check; LOG=fallback
+check_app test-image prod; rc=$?
+t '健康检查：没通过时也清掉临时容器' '' "$(cat "$RUN")"
+reset_check; LOG=fallback
+check_app test-image prod; rc=$?; first=${NOTES[0]-}
+t '健康检查：生产入口的容器退回了开发模式（没有以生产模式启动）：这一项不通过' 1 "$rc"
+t '健康检查：生产入口的容器退回了开发模式：原因写明“前端构建失败、没有以生产模式启动”' 'yes' "$([[ "$first" == 'WARN 候选应用的生产入口前端构建失败'*'没有以生产模式启动'* ]] && echo yes)"
+reset_check; LOG=buildfail
+check_app test-image prod; rc=$?; first=${NOTES[0]-}
+t '健康检查：前端构建失败但以生产模式启动了：仍然不通过' 1 "$rc"
+t '健康检查：前端构建失败但以生产模式启动了：原因里写明“前端构建失败”' 'yes' "$([[ "$first" == 'WARN 候选应用的生产入口前端构建失败'* ]] && echo yes)"
+reset_check
+check_app test-image dev; rc=$?
+t '健康检查：开发入口的检查不看“生产模式”那一行' 0 "$rc"
+t '健康检查：开发入口检查通过之后，它的临时容器已经清掉（下一个入口检查时它不在了）' '' "$(cat "$RUN")"
+reset_check; FAIL_RUN="digital-avatar-release-check-$ID"
+check_control test-image; rc=$?; first=${NOTES[0]-}
+t '健康检查：候选控制台的容器启动失败：这一项不通过' 1 "$rc"
+t '健康检查：候选控制台的容器启动失败：原因如实说“没有启动”' 'yes' "$([[ "$first" == 'WARN 候选控制台没有启动：启动它的命令没有成功'* ]] && echo yes)"
+t '健康检查：候选控制台的容器启动失败时不会再去等它就绪（没有留下写了一半的密码文件以外的状态）' '' "$(notes | grep -v '^WARN' )"
 
 printf '\nRESULT pass=%d fail=%d\n' "$PASS" "$FAIL"
 exit "$FAIL"

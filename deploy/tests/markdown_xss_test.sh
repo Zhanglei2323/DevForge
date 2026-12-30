@@ -33,8 +33,9 @@
 #  18. release_unit_test.sh              发布与安装脚本里几处安全判断的纯 bash 单测：切换之前“控制台里有没有不能被打断的事”（有 AI 任务在
 #                                          执行、正在发布时不切换，读不到状态也不切换）、候选应用镜像的生产入口是不是正常启动、用现成镜像
 #                                          发布时这组镜像是从哪个提交构建的、install.sh 在一个安装目录里重新构建会不会把线上换回旧版本
-#                                          以及“线上正在运行的是哪个镜像”的判断（deploy/bin/image-id.sh，用一个假的 docker 测）
-#                                          （TASK-12；被测文件取自工作区 deploy/bin/release-lib.sh、deploy/bin/image-id.sh 和 install.sh；不需要 Docker、不联网）
+#                                          以及“线上正在运行的是哪个镜像”的判断（deploy/bin/image-id.sh，用一个假的 docker 测）、
+#                                          健康检查的临时容器（应用镜像的开发入口和生产入口各一个；启动命令失败时如实报“没有启动”）
+#                                          （TASK-12；被测文件取自工作区 deploy/bin/release-lib.sh、deploy/bin/image-id.sh、deploy/release.sh 和 install.sh；不需要 Docker、不联网）
 #  第 2–7、9–11、14 个脚本在 jsdom 里运行，都不是浏览器测试：能证明的是界面操作走通了、发出了什么请求、渲染出什么 DOM，页面观感仍需人工确认。
 #
 #  测试专用的 jsdom 装在 deploy/.run/test-deps/ 下（首次运行时安装），
