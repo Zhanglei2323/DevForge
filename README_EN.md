@@ -15,7 +15,7 @@
 
 **English | [简体中文](README.md)**
 
-[What is DevForge](#what-is-devforge) · [Core features](#core-features) · [Architecture](#architecture) · [Requirements](#requirements) · [Quick start](#quick-start) · [Model configuration](#model-configuration) · [Your first app](#your-first-app) · [Domain and HTTPS](#domain-and-https) · [Operations](#operations) · [FAQ](#faq) · [Security](#security)
+[What is DevForge](#what-is-devforge) · [Core features](#core-features) · [Architecture](#architecture) · [Requirements](#requirements) · [Quick start](#quick-start) · [Model configuration](#model-configuration) · [Your first app](#your-first-app) · [Versioning and app deletion](#versioning-and-app-deletion) · [Domain and HTTPS](#domain-and-https) · [Operations](#operations) · [FAQ](#faq) · [Security](#security)
 
 </div>
 
@@ -50,16 +50,18 @@ Who it is for:
 | Generate apps from natural language | Start from one sentence; new pages are registered in the app list automatically |
 | Projects | Organise apps into projects; each project can hold several conversations |
 | Multiple conversations | Discuss different requirements in parallel; search, pin and archive |
-| Multiple model profiles | Save several model configurations (endpoint, key, model, extra parameters), switch between them, pick one per conversation |
+| Multiple model profiles | Save several model configurations (endpoint, key, model, extra parameters), switch between them, pick one per conversation. Works with Anthropic-compatible APIs and with OpenAI-compatible APIs (gateways, relays, local Ollama / LM Studio, etc.) |
 | Model connection tests | Test before and after saving: one direct API request and one real call through Claude Code CLI |
 | Global task centre | See and cancel every running or queued task across all conversations |
 | Live preview and hot reload | The development environment (DEV) reflects every change the moment it is saved |
 | Visual editing | Pick an element on the app page and describe the change; the AI edits the real code behind it |
 | Project file manager | Browse and edit files in the application code volume, upload and download |
-| Git versioning and rollback | Every AI change is committed to the app's own repository; search the history and roll the whole repository back to any commit |
+| Terminal and logs | Live logs of the app, DEV and PROD environments; open a terminal inside the app container |
+| Git versioning and rollback | Every AI task that really changes code is committed as a version (no change, no version); search the history and roll the whole repository back to any commit, with an automatic restore point first |
 | Release history | Each release is recorded with the commit it was built from and whether it succeeded |
 | DEV / PROD isolation | DEV runs the source code; PROD runs the built version. They do not affect each other |
 | Publishing | Build the current version and publish it to production in one step |
+| App deletion | Two ways: remove the app from the console list only (code untouched), or purge it together with the code only it owns (see the impact first, then confirm; business data is kept by default) |
 | App access control | Console login; an access password per app; or an extra login for the whole application |
 | Skills | Markdown documents describing capabilities that the AI consults while developing; managed in Settings |
 
@@ -112,7 +114,7 @@ flowchart LR
 | Docker | Docker Engine with BuildKit | Latest stable | Verified with Docker 29.10.2 |
 | Docker Compose | v2 plugin (`docker compose`) | Latest stable | Verified with v5.8.1 |
 | Network | During the build: Docker Hub, Ubuntu apt mirrors, NodeSource and the npm registry; at runtime: your model service | | See the FAQ if pulls are slow in your region |
-| Model service | A service compatible with the Anthropic Messages API (`/v1/messages`) that supports tool use | | See "Model configuration" |
+| Model service | A service compatible with the Anthropic Messages API (`/v1/messages`) or the OpenAI Chat Completions API (`/v1/chat/completions`) that supports tool use | | See "Model configuration" |
 
 The installer stops with an explanation when there is no sudo access, when memory is too low (less than 1.5 GB of RAM, or less than 3 GB of swap on a small machine), or when too little disk space is free (12 GB for a first install, 3 GB once the images exist).
 
@@ -155,8 +157,8 @@ Open **Settings → Model configuration** and click *Add profile*:
 |---|---|
 | Name | A label for your own reference |
 | Provider | Determines the authentication method and the default endpoint (see the table below) |
-| Base URL | The model service's base URL, ending one level above `/v1`, e.g. `https://open.bigmodel.cn/api/anthropic` |
-| API Key | Your key for the model service; it never leaves your own server |
+| Base URL | The model service's base URL. Anthropic-compatible API: ending one level above `/v1`, e.g. `https://open.bigmodel.cn/api/anthropic`; OpenAI-compatible API: up to and including `/v1`, e.g. `https://api.openai.com/v1` |
+| API Key | Your key for the model service; it never leaves your own server. May be left empty for "OpenAI-compatible API" with a local service (Ollama, LM Studio, etc.) |
 | Model | The model name, e.g. `glm-5.3-flash` |
 | Extra parameters | Optional environment variables passed to the CLI |
 
@@ -165,12 +167,20 @@ After saving, click *Test API* and *Test CLI* to confirm it works, then *Set as 
 | Provider | Base URL | Authentication | Verified in this release |
 |---|---|---|---|
 | Anthropic-compatible API | your own value | `x-api-key` | **Verified**: Zhipu `https://open.bigmodel.cn/api/anthropic` + `glm-5.3-flash` |
+| OpenAI-compatible API | your own value; empty means `https://api.openai.com/v1` | Bearer | **Verified**: Zhipu's OpenAI-compatible API + `glm-5.3` (other services not verified) |
 | Qwen (Coding Plan) | fixed `https://coding.dashscope.aliyuncs.com/apps/anthropic` | Bearer | Not verified (inherited from upstream) |
 | MiniMax | fixed `https://api.minimaxi.com/anthropic` | Bearer | Not verified (inherited from upstream) |
 | Zhipu GLM (official setup script) | set by the script | — | Not verified (inherited from upstream) |
 | Proxy mode (setup script) | your own value | proxy key | Not verified (inherited from upstream) |
 
-Any service that implements the Anthropic Messages API can be used through "Anthropic-compatible API". Services that only offer the OpenAI Chat Completions format cannot drive development tasks.
+Any service that implements the Anthropic Messages API can be used through "Anthropic-compatible API". Services that only offer the OpenAI Chat Completions format (`/v1/chat/completions`) — gateways and relays, and local Ollama, LM Studio or vLLM — are used through "OpenAI-compatible API".
+
+How "OpenAI-compatible API" works: Claude Code only speaks the Anthropic protocol, so the console converts the CLI's requests into OpenAI format inside the container and forwards them to the base URL you saved (the converter listens on the container's `127.0.0.1` only; the upstream address is only ever taken from a saved model profile). Things to know:
+
+- The model must support tool calling (function calling); otherwise it cannot run development tasks.
+- The model's reasoning (`reasoning_content`) is not shown, and the reasoning effort is not passed upstream.
+- Services differ in how they spell their parameters. When the base URL is missing `/v1`, or `max_tokens` is rejected, or `stream_options` / `temperature` are not supported, the console adjusts the request and retries, and remembers that service's conventions; other rejections are shown with the upstream's own message.
+- If the model's context window is smaller than Claude's, set `CLAUDE_CODE_AUTO_COMPACT_WINDOW` under *Extra parameters* (the CLI uses it to decide when to compact).
 
 ### Or in `.env`
 
@@ -180,7 +190,7 @@ You can pre-set one model in `.env` before installing (see the "Model service" s
 
 - Development tasks are executed by **Claude Code CLI**, pre-installed in the console image (pinned to 2.1.350). You do not need to install or sign in to it separately.
 - The console passes your endpoint and key to the CLI through its environment, so neither an Anthropic account nor a subscription login is required.
-- Compatibility depends on the model service: it must implement the Anthropic Messages API, and the model must support tool use (function calling). Code quality varies a lot between models.
+- Compatibility depends on the model service: it must implement the Anthropic Messages API (or the OpenAI Chat Completions API, through "OpenAI-compatible API"), and the model must support tool use (function calling). Code quality varies a lot between models.
 - The CLI version is pinned because new versions change how models use tools. Upgrade notes are in the `Dockerfile`.
 
 ## Your first app
@@ -197,7 +207,40 @@ You can pre-set one model in `.env` before installing (see the "Model service" s
 7. **Change it**: keep talking in the conversation, or open *Visual edit*, pick an element on the page and describe the change.
 8. **Publish to PROD**: open *Releases & versions* and publish. DevForge builds the current code and publishes it to production.
 9. **Release history**: the same page shows which commit each release was built from and whether it succeeded.
-10. **Roll back**: pick a commit in the history and click *Roll back everything*. A rollback applies to the whole repository and affects every app; publish again to update production afterwards.
+10. **Versions and rollback**: every AI task that really changes code is committed as a version. To go back to one, pick a commit in *Releases & versions* and click *Roll back everything* — you see the impact first and confirm afterwards (see the next section).
+11. **Delete an app**: when deleting an app from the app list you can choose *Remove from the list only* or *Delete completely* (see the next section).
+
+## Versioning and app deletion
+
+All apps share one code repository. This is how DevForge manages it for you.
+
+**When a version is created**
+
+- When an AI task ends, DevForge commits a version if the code really changed (files created, modified or deleted, backend endpoints changed, database schema changed, several files at once). Tasks that change no code (answering a question, only reading files) create no version.
+- Each version gets a version record: which conversation and project it came from, and which apps were registered in the console at the time.
+- Deleting an app completely and rolling back each leave a commit too.
+- Data the app writes into the code directory at runtime (for example files under `server/data/`), uploaded files, `.env` and keys are not treated as code changes; a rollback leaves them as they are and never overwrites them with an old version.
+
+**Roll back everything**
+
+Click *Roll back everything* next to a version in *Releases & versions*:
+
+1. The impact is shown first: which files will be restored, which will be removed (added after the target version), which app registrations will be removed or brought back, and what stays untouched.
+2. After you confirm: uncommitted changes are saved and a **restore point** is kept first; then the code is restored to the target version and the app registrations follow the code (pages that no longer exist in the target version disappear from the list; pages that exist in the code but not in the list are brought back).
+3. If any step fails, everything is restored to how it was before the rollback; you can also go back to the restore point at any time.
+
+A rollback applies to the **whole repository** and affects every app, not just one project. It only touches code and registrations, never business data; the database schema is restored with the code, but the data inside the database is not. DEV restarts after a rollback; PROD has to be published again to update.
+
+**Deleting an app**
+
+When you delete an app from the app list there are two ways:
+
+| Way | What it does | Use when |
+|---|---|---|
+| Remove from the list only | Takes it out of the app list; the code stays as it is | The page should stay, you just do not want it in the list |
+| Delete completely | Shows the impact first — which files and endpoints will be deleted, what will be kept — then deletes the code that **only this app owns** (found by following references from its route entry) and commits a version | The app is no longer needed |
+
+Deleting completely is conservative: any file that cannot be proven to belong only to this app (shared components, dynamically referenced files, static assets) is kept; when the analysis cannot be trusted it refuses and says why, and you can still remove the registration only. Business data is kept by default and is deleted only if you tick it separately when confirming. If something goes wrong, the code is restored to how it was before the deletion.
 
 ## Domain and HTTPS
 
@@ -237,6 +280,8 @@ bash deploy/backup.sh backups/$(date +%Y%m%d)
 # Restore a backup (only before the containers have been started; --yes wipes the existing contents of the target volumes)
 bash deploy/restore.sh backups/<backup-directory>
 ```
+
+Resources needed for an upgrade: `release.sh` requires at least 8 GB of free disk space (the new images and the ones in use exist side by side); memory is tight while the new images are built, so upgrade at a quiet time on a small machine.
 
 About updates: the platform (console and images) is upgraded with the update. Your existing app code is never touched by the installer. If a new release changes platform-side files under `app/` (the shared parts of the app backend), an existing installation has to sync them once — see [deploy/README.md](deploy/README.md).
 
