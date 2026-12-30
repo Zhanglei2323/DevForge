@@ -63,6 +63,10 @@ app.get('/api/app/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// 控制台接口的转发：首页的应用列表、页面心跳，在非开发环境里由这里转给控制端（TASK-11-CLOSE）
+import consoleRelayRoutes from './routes/console-relay.js';
+app.use(consoleRelayRoutes);
+
 // ==================== 应用路由 ====================
 // 每个功能模块放在 routes/ 目录下的独立文件中
 // Claude Code 在下方通过 import + app.use() 引入路由文件

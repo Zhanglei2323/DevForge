@@ -116,7 +116,13 @@
               </div>
             </div>
           </div>
-          <p v-else class="text-xs text-fg-3 py-3 text-center">{{ recordsLoading ? '读取中…' : '还没有发布记录' }}</p>
+          <p v-else-if="recordsLoading" class="text-xs text-fg-3 py-3 text-center">读取中…</p>
+          <!-- 没有读到发布记录：说明原因并可重试，不显示成“还没有发布记录”（TASK-11） -->
+          <p v-else-if="recordsError && !records.length" class="text-xs text-err py-3 text-center" data-testid="publish-records-error" role="alert">
+            发布记录没有读到：{{ reasonOf(recordsError) }}
+            <button type="button" class="ml-1 text-accent hover:underline" @click="fetchRecords()">重试</button>
+          </p>
+          <p v-else class="text-xs text-fg-3 py-3 text-center">还没有发布记录</p>
 
           <button v-if="recordsTotal > records.length" data-testid="records-more" @click="fetchRecords(true)" :disabled="recordsLoading"
             class="btn btn-sm btn-ghost w-full mt-2">
@@ -233,6 +239,7 @@ import {
   usePublish, PUBLISH_TONE, PUBLISH_ICON, PUBLISH_ICON_TONE, publishStatusLabel, formatDuration
 } from '../../composables/usePublish'
 import { stamp } from '../../utils/datetime'
+import { request, reasonOf } from '../../utils/api'
 
 const props = defineProps({ visible: Boolean })
 const API = ''
@@ -400,6 +407,8 @@ const records = ref([])
 const recordsTotal = ref(0)
 const recordsLimit = 10
 const recordsLoading = ref(false)
+// 最近一次没有读到发布记录的原因（见 utils/api.js）：界面上说明原因并可重试，不显示成“还没有发布记录”（TASK-11）
+const recordsError = ref(null)
 const recheckingId = ref('')
 let recordsSeq = 0
 
@@ -407,20 +416,16 @@ async function fetchRecords(more = false) {
   const seq = ++recordsSeq
   const offset = more ? records.value.length : 0
   recordsLoading.value = true
-  try {
-    const params = new URLSearchParams({ limit: String(recordsLimit), offset: String(offset) })
-    const r = await fetch(`${API}/api/publish/records?${params.toString()}`)
-    const d = await r.json()
-    if (seq !== recordsSeq) return
-    if (d.success) {
-      const page = d.data || []
-      // 翻页时按 id 去重，避免与已经加载的记录重复
-      records.value = more ? [...records.value, ...page.filter(x => !records.value.some(y => y.id === x.id))] : page
-      recordsTotal.value = typeof d.total === 'number' ? d.total : records.value.length
-    }
-  } catch {} finally {
-    if (seq === recordsSeq) recordsLoading.value = false
-  }
+  const params = new URLSearchParams({ limit: String(recordsLimit), offset: String(offset) })
+  const res = await request(`${API}/api/publish/records?${params.toString()}`)
+  if (seq !== recordsSeq) return
+  recordsLoading.value = false
+  if (!res.ok) { recordsError.value = res; return }
+  recordsError.value = null
+  const page = Array.isArray(res.data) ? res.data : []
+  // 翻页时按 id 去重，避免与已经加载的记录重复
+  records.value = more ? [...records.value, ...page.filter(x => !records.value.some(y => y.id === x.id))] : page
+  recordsTotal.value = typeof res.raw.total === 'number' ? res.raw.total : records.value.length
 }
 
 // 最新的一条来自实时状态（发布进行中时它的状态会随时更新），其余来自记录接口

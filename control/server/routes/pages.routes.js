@@ -7,6 +7,8 @@ import { getSupabase } from '../modules/supabase.js';
 import { getAllPages, getActivePages, registerHeartbeat } from '../modules/heartbeat.js';
 import { isSafeId, resolveInside } from '../helpers/safe-path.js';
 import { withoutPageSecret } from '../helpers/redact.js';
+import { hasValidSession } from '../modules/auth.js';
+import { checkAccess, entryOf } from '../modules/dev-access.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PWA_ICONS_DIR = path.resolve(__dirname, '../../../app/frontend/public/pwa-icons');
@@ -39,7 +41,20 @@ router.get('/api/pages', async (req, res) => {
   }
 });
 
+// 这个接口认两种凭据（TASK-11-CLOSE）：
+//   - 控制台登录（Cookie 或 Bearer）：控制台页面、本机经端口直接访问的应用入口都是这样；
+//   - 公网入口发给应用主机名的授权（devforge_access）：按域名访问时，应用入口（开发环境首页、生产环境首页）
+//     带不上控制台的登录 Cookie，请求由应用那边原样转过来，带的是这个授权和 X-Devforge-Entry 指明的主机名。
+// authMiddleware 对这个路径不做登录校验，所以凭据校验必须在这里做 —— 没有凭据或凭据不对一律 401
+function canReadActivePages(req) {
+  if (hasValidSession(req.headers)) return true;
+  const entry = entryOf(req.headers);
+  return !!entry && checkAccess(req.headers.cookie, entry);
+}
+
 router.get('/api/pages/active', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!canReadActivePages(req)) return res.status(401).json({ success: false, error: '未登录' });
   try {
     const data = await getActivePages();
     res.json({ success: true, data: (data || []).map(withoutPageSecret) });

@@ -53,6 +53,12 @@
     <!-- App content -->
     <router-view v-else />
 
+    <!-- 入口授权已失效：公网入口上受保护的页面，数据请求被拒绝，自动回控制台重新授权没有做成时出现 -->
+    <div v-if="entryExpired" class="entry-expired" role="alert">
+      <span>页面的数据请求被拒绝：入口的授权可能已经失效。请从 DevForge 控制台重新打开这个页面。</span>
+      <a v-if="entryExpiredUrl" :href="entryExpiredUrl">回控制台重新授权</a>
+    </div>
+
     <!-- Debug Console (visible when ?debug=1) -->
     <button v-if="isDebug && debugMinimized" class="debug-fab" @click="debugMinimized = false">
       Console ({{ debugLogs.length }})
@@ -124,6 +130,8 @@ watch(() => route.path, (newPath) => {
 }, { immediate: true })
 const authLoading = ref(true)
 const needLogin = ref(false)
+// 应用自己是否开了登录（设置了 APP_AUTH_USERNAME / APP_AUTH_PASSWORD）。没有开的时候，接口的 401 不是“应用要登录”
+const authEnabled = ref(false)
 const loginForm = ref({ username: '', password: '' })
 const loginError = ref('')
 const loginLoading = ref(false)
@@ -132,6 +140,7 @@ async function checkAuth() {
   try {
     const r = await fetch('/api/auth/check')
     const d = await r.json()
+    authEnabled.value = d.authEnabled === true
     needLogin.value = d.authEnabled && !d.authenticated
   } catch {
     needLogin.value = false
@@ -139,6 +148,7 @@ async function checkAuth() {
     authLoading.value = false
   }
 }
+const authReady = checkAuth()
 
 async function handleLogin() {
   loginLoading.value = true
@@ -162,15 +172,89 @@ async function handleLogin() {
   }
 }
 
-// Intercept 401 globally
+// ---- 401 的统一处理 ----
+// 这些接口的 401 不是“应用要登录”：应用自己的登录与访问密码接口（访问密码不正确时 /api/page-access/verify 也返回 401），
+// 以及经应用后端 / 开发代理转给控制端的几个接口（首页的应用列表、心跳、清单、重新授权地址）—— 控制端没放行时它们也会返回 401
+const NOT_LOGIN_PATHS = ['/api/auth/', '/api/page-access/', '/api/console/', '/api/pages/', '/api/heartbeat', '/api/pwa/']
+const requestUrl = (target) => {
+  try { return new URL(target instanceof Request ? target.url : String(target), location.href) } catch { return null }
+}
+// 这个请求是不是“应用自己的接口”（同源的 /api/…，不属于上面那几类）；是的话返回它的路径，否则返回空串
+function ownApiPath(target) {
+  const u = requestUrl(target)
+  if (!u || u.origin !== location.origin || !u.pathname.startsWith('/api/')) return ''
+  return NOT_LOGIN_PATHS.some((p) => u.pathname.startsWith(p)) ? '' : u.pathname
+}
 const _origFetch = window.fetch
 window.fetch = async (...args) => {
   const res = await _origFetch(...args)
-  // 访问密码不正确时 /api/page-access/verify 也返回 401，那不是"未登录"
-  if (res.status === 401 && !(args[0] + '').includes('/api/auth/') && !(args[0] + '').includes('/api/page-access/')) {
-    needLogin.value = true
+  const raw = args[0] instanceof Request ? args[0].url : String(args[0])
+  if (res.status === 401) {
+    if (authEnabled.value) {
+      // 应用自己开了登录：接口返回 401 说明没有登录或登录已失效
+      if (!raw.includes('/api/auth/') && !raw.includes('/api/page-access/')) needLogin.value = true
+    } else if (ownApiPath(args[0])) {
+      // 应用自己没有开登录，它的接口却被拒绝：公网入口不再放行这个页面（受保护页面的授权过期了）。
+      // 页面是从浏览器缓存里打开时不会经过入口的授权跳转，所以由这里补上（见下面的 reauthorizeEntry）
+      reauthorizeEntry()
+    }
+  } else if (res.ok && ownApiPath(args[0])) {
+    entryExpired.value = false
   }
   return res
+}
+
+// ---- 入口授权失效时，回控制台的入口重新走一遍授权（TASK-11-CLOSE）----
+// 受保护的页面在公网入口上靠一个有时效的授权 Cookie。生产环境的页面会被浏览器（Service Worker）缓存，
+// 下次从缓存打开时不再经过入口的跳转，页面能显示，数据请求却被拒绝（401）。
+// 这里让页面回到控制台的入口：已登录时入口会重新签发授权并跳回来（感觉上像刷新了一次）；没登录时会停在控制台的登录页。
+// 同一个标签页 30 秒内只自动跳一次：回来之后还是被拒绝就不再跳，改为提示，避免来回打转
+// 跳走之前先注销页面的缓存机制（见 releaseServiceWorker）：否则授权流程里“回到应用主机名”的那一步会被它拦下来
+const REAUTH_KEY = 'devforge_reauth_at'
+const REAUTH_MIN_GAP_MS = 30000
+const entryExpired = ref(false)
+const entryExpiredUrl = ref('')
+let reauthorizing = false
+const readReauthTime = () => { try { return Number(sessionStorage.getItem(REAUTH_KEY) || 0) } catch { return 0 } }
+
+/**
+ * 跳走之前先注销页面的缓存机制（Service Worker）。它会拦下这个主机名上的所有页面跳转，包括授权流程里“回到应用主机名”
+ * 的那一步（/__devforge/auth/…）：那一步被它用缓存里的页面应答，到不了服务器，授权就发不下来，页面会停在那个地址上
+ * （在真实浏览器里看到的就是这样）。注销只影响之后的跳转；回来之后应用外壳会重新注册它（每次加载都会注册），缓存照常重建
+ */
+async function releaseServiceWorker() {
+  try {
+    if (!navigator.serviceWorker || typeof navigator.serviceWorker.getRegistrations !== 'function') return
+    const registrations = await navigator.serviceWorker.getRegistrations()
+    await Promise.all(registrations.map((registration) => registration.unregister()))
+  } catch {
+    // 注销不了也照样跳：至少不会被挡在半路
+  }
+}
+
+async function reauthorizeEntry() {
+  if (reauthorizing) return
+  reauthorizing = true
+  try {
+    await authReady
+    if (authEnabled.value) return
+    // 地址由应用后端给出（控制台在授权握手时把自己的公开地址记在了这个主机名上）；只认规范的入口地址
+    const r = await fetch(`/api/console/reauthorize?route=${encodeURIComponent(route.path)}`)
+    const d = await r.json().catch(() => ({}))
+    const url = r.ok && d && typeof d.url === 'string' && /^https?:\/\/[a-z0-9.-]+(:[0-9]+)?\/__devforge\/entry-(dev|prod)\//i.test(d.url) ? d.url : ''
+    if (url && Date.now() - readReauthTime() >= REAUTH_MIN_GAP_MS) {
+      try { sessionStorage.setItem(REAUTH_KEY, String(Date.now())) } catch {}
+      await releaseServiceWorker()
+      location.replace(url)
+      return
+    }
+    entryExpiredUrl.value = url
+    entryExpired.value = true
+  } catch {
+    entryExpired.value = true
+  } finally {
+    reauthorizing = false
+  }
 }
 
 // ---- 页面访问密码（DEV / PROD 独立访问）----
@@ -227,7 +311,7 @@ watch(() => route.path, () => {
 })
 
 onMounted(async () => {
-  await checkAuth()
+  await authReady
   checkPageAccess()
 
   // 智创模式: ?cocreate=1 时激活 DOM Inspector
@@ -292,6 +376,9 @@ body { font-family: 'Inter', sans-serif; background: #fafafa; color: #1a1a1a; }
 .app-shell { min-height: 100vh; }
 .auth-center { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; }
 .auth-hint { color: #999; font-size: 14px; }
+/* 入口授权失效的提示：贴在页面底部，不挡住页面内容 */
+.entry-expired { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; max-width: min(92vw, 760px); box-sizing: border-box; padding: 10px 16px; border-radius: 8px; background: #3b2f13; color: #f5e6c4; font-size: 13px; line-height: 1.5; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
+.entry-expired a { color: #ffd479; font-weight: 600; white-space: nowrap; }
 .auth-route { text-align: center; word-break: break-all; }
 .auth-form { width: 100%; max-width: 360px; }
 .auth-title { text-align: center; font-size: 22px; font-weight: 700; margin-bottom: 32px; }

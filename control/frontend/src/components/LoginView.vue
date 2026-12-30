@@ -13,6 +13,10 @@
       <p class="login-sub">使用控制台账号登录 DevForge</p>
 
       <form class="login-form" novalidate @submit.prevent="submit">
+        <!-- 不是主动退出、而是登录状态失效时回到这里：说明原因（原来只显示登录表单，看起来像“点了一下就被弹出来”） -->
+        <p v-if="notice" class="login-error login-notice" role="status" data-testid="login-notice">
+          <i class="ph ph-info text-base shrink-0"></i><span>{{ notice }}</span>
+        </p>
         <div class="field">
           <label class="label" for="login-user">用户名</label>
           <input id="login-user" v-model="username" type="text" autocomplete="username" class="input login-input"
@@ -58,7 +62,9 @@ import { useWorkspace } from '../composables/useWorkspace'
 const props = defineProps({
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' },
-  success: { type: Boolean, default: false }
+  success: { type: Boolean, default: false },
+  // 登录状态失效的说明（为空表示不显示）
+  notice: { type: String, default: '' }
 })
 const emit = defineEmits(['submit'])
 
@@ -92,6 +98,8 @@ function submit() {
 <style scoped>
 .login {
   position: relative;
+  /* 100dvh 之前的浏览器（Chrome 108 / Firefox 101 起支持）退回 100vh（TASK-11） */
+  min-height: 100vh;
   min-height: 100dvh;
   overflow: hidden;
   display: flex;
@@ -160,6 +168,7 @@ function submit() {
   font-size: 13px;
   line-height: 20px;
 }
+.login-notice { margin: 0 0 20px; }
 .login-submit { margin-top: 4px; }
 .login-submit[data-state='success'] { background: var(--success); border-color: var(--success); color: #0E1A15; }
 .login-submit i { font-size: 17px; }

@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { request } from '../utils/api'
 
 /**
  * 应用、控制台、Shell 的日志（页面级共享状态）。
@@ -42,20 +43,41 @@ export function appendLog(target, text) {
   setLines(entry[0], entry[1], entry[0].value.concat(newLines))
 }
 
+// 最近一次读取的结果（TASK-11）：idle 还没读 | loading 读取中 | ready 读到过 | error 没有读到（原因见 logLoadError）。
+// 界面据此说明原因并提供重试，不把没读到显示成“暂无日志”
+const logLoad = ref({ app: 'idle', control: 'idle' })
+const logLoadError = ref({ app: null, control: null })
 let initialLoaded = false
-/** 第一次打开日志页面时读取最近的日志；之后只靠实时连接追加（重复打开页面不会把已经收到的日志冲掉） */
-export async function fetchInitialLogs() {
-  if (initialLoaded) return
-  try {
-    const [appRes, ctrlRes] = await Promise.all([
-      fetch('/api/app/logs?tail=200'),
-      fetch('/api/control/logs?tail=200')
-    ])
-    const [appData, ctrlData] = await Promise.all([appRes.json(), ctrlRes.json()])
-    initialLoaded = true
-    if (appData.success && typeof appData.data === 'string') setLines(appLogLines, appLogBase, splitLines(appData.data))
-    if (ctrlData.success && typeof ctrlData.data === 'string') setLines(controlLogLines, controlLogBase, splitLines(ctrlData.data))
-  } catch {}
+let inflight = null
+
+async function loadInitial() {
+  const keys = ['app', 'control']
+  logLoad.value = { ...logLoad.value, app: 'loading', control: 'loading' }
+  const results = await Promise.all(keys.map(key => request(key === 'app' ? '/api/app/logs?tail=200' : '/api/control/logs?tail=200')))
+  const state = {}, error = {}
+  results.forEach((res, i) => {
+    const key = keys[i]
+    if (res.ok) {
+      state[key] = 'ready'
+      error[key] = null
+      if (typeof res.data === 'string') setLines(key === 'app' ? appLogLines : controlLogLines, key === 'app' ? appLogBase : controlLogBase, splitLines(res.data))
+    } else {
+      state[key] = 'error'
+      error[key] = res
+    }
+  })
+  logLoad.value = state
+  logLoadError.value = error
+  // 两份都读到之后不再重复读取（之后只靠实时连接追加，重复打开页面不会把已经收到的日志冲掉）；
+  // 有没读到的：下次打开页面或点“重试”时只补读那一份
+  initialLoaded = state.app === 'ready' && state.control === 'ready'
+}
+
+/** 第一次打开日志页面时读取最近的日志；之后只靠实时连接追加 */
+export function fetchInitialLogs() {
+  if (initialLoaded) return Promise.resolve()
+  if (!inflight) inflight = loadInitial().finally(() => { inflight = null })
+  return inflight
 }
 
 export function clearLogs(tab) {
@@ -65,5 +87,5 @@ export function clearLogs(tab) {
 }
 
 export function useLogs() {
-  return { appLogLines, controlLogLines, shellLogLines, appLogBase, controlLogBase, shellLogBase, appendLog, fetchInitialLogs, clearLogs }
+  return { appLogLines, controlLogLines, shellLogLines, appLogBase, controlLogBase, shellLogBase, appendLog, fetchInitialLogs, clearLogs, logLoad, logLoadError }
 }

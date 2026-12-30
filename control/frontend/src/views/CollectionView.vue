@@ -1,6 +1,18 @@
 <template>
   <!-- 项目：左侧项目列表，右侧是全部项目的总览或某个项目的详情（参照设计稿 B2 的布局，只展示真实存在的数据） -->
   <div class="page" data-testid="projects-section">
+    <!-- 项目与应用没有读到（网络异常、服务器异常、数据无法解析…）：如实说明并提供重试，不显示成“还没有应用”（TASK-11） -->
+    <div v-if="loadError" class="page-x pt-4 shrink-0" data-testid="projects-load-error" role="alert">
+      <div class="notice notice-err">
+        <i class="ph ph-plug"></i>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-fg">项目与应用没有读到</p>
+          <p class="mt-0.5">{{ reasonOf(loadError) }}。这里显示的可能不是最新内容。</p>
+        </div>
+        <button type="button" class="btn btn-sm shrink-0" @click="retryWorkspace">重试</button>
+      </div>
+    </div>
+
     <!-- 发布结果：来自发布记录（构建成功 / 构建失败 / 启动失败 / 未确认），不是"重启命令已执行" -->
     <div v-if="publishBanner" class="page-x pt-4 shrink-0" data-testid="publish-banner">
       <div class="notice" :class="publishBanner.tone">
@@ -11,6 +23,18 @@
         </div>
         <button v-if="publishBanner.recheck" @click="recheckPublish" class="btn btn-sm shrink-0">重新检查</button>
         <button @click="dismissedPublishId = publishBanner.id" class="icon-btn icon-btn-sm shrink-0 -mr-2" title="关闭提示"><i class="ph ph-x"></i></button>
+      </div>
+    </div>
+
+    <!-- 删除应用的结果（TASK-11-FINAL）：移除登记 / 彻底删除之后说明做了什么、还留着什么 -->
+    <div v-if="deleteNotice" class="page-x pt-4 shrink-0" data-testid="delete-app-banner">
+      <div class="notice" :class="deleteNotice.tone">
+        <i :class="deleteNotice.icon"></i>
+        <div class="flex-1 min-w-0">
+          <p class="font-medium text-fg">{{ deleteNotice.title }}</p>
+          <p v-for="(line, i) in deleteNotice.lines" :key="i" class="text-fg-2 mt-0.5 break-words">{{ line }}</p>
+        </div>
+        <button type="button" @click="deleteNotice = null" class="icon-btn icon-btn-sm shrink-0 -mr-2" title="关闭提示"><i class="ph ph-x"></i></button>
       </div>
     </div>
 
@@ -37,7 +61,7 @@
       <aside class="project-side w-[260px] shrink-0 flex flex-col border-r border-line bg-sidebar min-h-0" :class="{ 'is-open': listOpen }"
         :inert="isNarrow && !listOpen ? '' : null" :aria-hidden="isNarrow && !listOpen ? 'true' : null" aria-label="项目列表">
         <div class="flex items-center justify-between h-12 pl-4 pr-2 shrink-0">
-          <div class="text-sm font-semibold text-fg">项目 <span class="ml-1 text-fg-3 font-normal tabular-nums">{{ projects.length }}</span></div>
+          <div class="text-sm font-semibold text-fg">项目 <span class="ml-1 text-fg-3 font-normal tabular-nums">{{ projectsCount }}</span></div>
           <div class="flex items-center">
             <button type="button" @click="openProjectForm(null)" data-testid="new-project" class="icon-btn icon-btn-sm" title="新建项目"><i class="ph ph-plus"></i></button>
             <button type="button" class="project-close icon-btn icon-btn-sm" title="关闭项目列表" @click="listOpen = false"><i class="ph ph-x"></i></button>
@@ -53,7 +77,7 @@
           <button type="button" class="side-item" :class="{ 'is-active': mainView === 'all' || mainView === 'project' && !currentProject }" @click="viewAll">
             <i class="ph ph-squares-four"></i>
             <span class="flex-1 truncate text-left">全部项目</span>
-            <span class="text-xs text-fg-3 tabular-nums">{{ projects.length }}</span>
+            <span class="text-xs text-fg-3 tabular-nums">{{ projectsCount }}</span>
           </button>
           <template v-for="pr in filteredProjects" :key="pr.id">
             <button type="button" class="side-item" :class="{ 'is-active': mainView === 'project' && currentProjectId === pr.id }" @click="selectProject(pr.id)"
@@ -61,7 +85,7 @@
               <i class="ph ph-stack"></i>
               <span class="flex-1 min-w-0 text-left">
                 <span class="block truncate">{{ pr.name }}</span>
-                <span class="block text-xs text-fg-3 truncate">{{ appsOf(pr.id).length }} 个应用 · {{ pr.conversation_count || 0 }} 个对话</span>
+                <span class="block text-xs text-fg-3 truncate">{{ pagesState.loaded ? appsOf(pr.id).length : '…' }} 个应用 · {{ pr.conversation_count || 0 }} 个对话</span>
               </span>
               <span class="dot" :class="statusDotClass" :title="`DEV ${statusLabel}`"></span>
             </button>
@@ -72,7 +96,7 @@
           <button type="button" class="side-item" :class="{ 'is-active': mainView === 'standalone' }" @click="viewStandalone" data-testid="side-standalone">
             <i class="ph ph-app-window"></i>
             <span class="flex-1 truncate text-left">未归属应用</span>
-            <span class="text-xs text-fg-3 tabular-nums">{{ standalonePages.length }}</span>
+            <span class="text-xs text-fg-3 tabular-nums">{{ pagesCount }}</span>
           </button>
         </div>
       </aside>
@@ -98,7 +122,15 @@
           </div>
 
           <div class="page-x py-5 space-y-5 max-w-[1240px]">
-            <div v-if="!projects.length && !standalonePages.length" class="panel">
+            <!-- 第一遍还没读完：显示“读取中”；没有读到：显示原因（见上方提示）。都不显示成“还没有应用” -->
+            <div v-if="!dataLoaded" class="panel" data-testid="projects-loading">
+              <div class="empty py-16">
+                <i :class="loadError ? 'ph ph-plug' : 'ph ph-circle-notch animate-spin'"></i>
+                <p class="empty-title">{{ loadError ? '项目与应用没有读到' : '读取中…' }}</p>
+                <p v-if="loadError">原因和重试见上方提示。</p>
+              </div>
+            </div>
+            <div v-else-if="!projects.length && !standalonePages.length" class="panel">
               <div class="empty py-16">
                 <i class="ph ph-stack"></i>
                 <p class="empty-title">还没有应用</p>
@@ -116,14 +148,16 @@
                 </button>
                 <span v-if="pr.description" class="text-xs text-fg-3 truncate min-w-0 max-w-[16rem] text-left" :title="pr.description">{{ pr.description }}</span>
                 <div class="panel-head-side">
-                  <span class="text-xs text-fg-3 whitespace-nowrap tabular-nums">应用 {{ appsOf(pr.id).length }} 个 · 对话 {{ pr.conversation_count || 0 }} 个</span>
+                  <span class="text-xs text-fg-3 whitespace-nowrap tabular-nums">应用 {{ pagesState.loaded ? appsOf(pr.id).length : '…' }} 个 · 对话 {{ pr.conversation_count || 0 }} 个</span>
                   <button type="button" class="btn btn-sm" @click="newProjectConversation(pr)" title="在这个项目下新建对话"><i class="ph ph-plus"></i>新对话</button>
                   <ProjectMenu :project="pr" @edit="openProjectForm(pr)" @delete="deleteProject(pr)" @add-app="addAppProject = pr" @conversations="viewProjectConversations(pr)" />
                 </div>
               </div>
               <AppRow v-for="app in appsOf(pr.id)" :key="app.id" :page="app" :projects="projects" :dev-base-url="appBaseUrl" :prod-base-url="appProdBaseUrl"
                 test-id="project-app" @action="onPageAction" />
-              <p v-if="!appsOf(pr.id).length" class="px-4 py-4 text-[13px] text-fg-3">这个项目下还没有应用。<button type="button" class="text-accent hover:underline" @click="addAppProject = pr">添加已有的应用</button>，或者在对话里让 AI 创建新的。</p>
+              <!-- 应用还没有读到过：不显示成“这个项目下还没有应用”（TASK-11） -->
+              <p v-if="!pagesState.loaded" class="px-4 py-4 text-[13px] text-fg-3">应用还没有读到，原因和重试见上方提示。</p>
+              <p v-else-if="!appsOf(pr.id).length" class="px-4 py-4 text-[13px] text-fg-3">这个项目下还没有应用。<button type="button" class="text-accent hover:underline" @click="addAppProject = pr">添加已有的应用</button>，或者在对话里让 AI 创建新的。</p>
             </div>
 
             <!-- 未归属应用 -->
@@ -167,6 +201,14 @@
               <AppRow v-for="p in standalonePages" :key="p.id" :page="p" :projects="projects" :dev-base-url="appBaseUrl" :prod-base-url="appProdBaseUrl"
                 test-id="page-card" @action="onPageAction" />
             </div>
+            <!-- 应用还没有读到过：显示“读取中”或原因，不显示成“没有未归属的应用”（TASK-11） -->
+            <div v-else-if="!dataLoaded" class="panel" data-testid="standalone-loading">
+              <div class="empty py-16">
+                <i :class="loadError ? 'ph ph-plug' : 'ph ph-circle-notch animate-spin'"></i>
+                <p class="empty-title">{{ loadError ? '应用没有读到' : '读取中…' }}</p>
+                <p v-if="loadError">原因和重试见上方提示。</p>
+              </div>
+            </div>
             <div v-else class="panel"><div class="empty py-16"><i class="ph ph-app-window"></i><p class="empty-title">没有未归属的应用</p><p>所有应用都已经归入项目。</p></div></div>
           </div>
         </template>
@@ -183,7 +225,7 @@
                 </div>
                 <p class="page-sub">{{ currentProject.description || '项目把相关的应用和对话归到一起，不对应独立的容器或代码仓库。' }}</p>
                 <div class="mt-3 flex items-center flex-wrap gap-x-2 gap-y-1 text-xs text-fg-3">
-                  <span>{{ projectApps.length }} 个应用</span>
+                  <span>{{ pagesState.loaded ? projectApps.length : '…' }} 个应用</span>
                   <span class="text-line-2">|</span>
                   <span>{{ currentProject.conversation_count || 0 }} 个对话</span>
                   <span class="text-line-2">|</span>
@@ -202,7 +244,7 @@
               </div>
             </div>
             <div class="tabs page-x-tabs">
-              <button type="button" class="tab" :class="{ 'tab-active': activeTab === 'apps' }" @click="activeTab = 'apps'">应用<span class="ml-1.5 text-fg-3">{{ projectApps.length }}</span></button>
+              <button type="button" class="tab" :class="{ 'tab-active': activeTab === 'apps' }" @click="activeTab = 'apps'">应用<span class="ml-1.5 text-fg-3">{{ pagesState.loaded ? projectApps.length : '…' }}</span></button>
               <button type="button" class="tab" :class="{ 'tab-active': activeTab === 'conversations' }" @click="activeTab = 'conversations'">关联对话<span v-if="convsTotal" class="ml-1.5 text-fg-3">{{ convsTotal }}</span></button>
               <button type="button" class="tab" :class="{ 'tab-active': activeTab === 'versions' }" @click="activeTab = 'versions'">版本</button>
             </div>
@@ -211,7 +253,16 @@
           <div class="page-x py-5 max-w-[1240px]">
             <!-- 应用 -->
             <template v-if="activeTab === 'apps'">
-              <div v-if="projectApps.length" class="panel panel-rows">
+              <!-- 应用还没有读到过：不显示成“这个项目下还没有应用”（TASK-11） -->
+              <div v-if="!pagesState.loaded" class="panel" data-testid="project-apps-loading">
+                <div class="empty py-16">
+                  <i :class="pagesState.error ? 'ph ph-plug' : 'ph ph-circle-notch animate-spin'"></i>
+                  <p class="empty-title">{{ pagesState.error ? '应用没有读到' : '读取中…' }}</p>
+                  <p v-if="pagesState.error">{{ reasonOf(pagesState.error) }}</p>
+                  <button v-if="pagesState.error" type="button" class="btn mt-4" @click="retryWorkspace">重试</button>
+                </div>
+              </div>
+              <div v-else-if="projectApps.length" class="panel panel-rows">
                 <AppRow v-for="app in projectApps" :key="app.id" :page="app" :projects="projects" :dev-base-url="appBaseUrl" :prod-base-url="appProdBaseUrl"
                   test-id="project-app" @action="onPageAction" />
               </div>
@@ -232,6 +283,10 @@
             <div v-else-if="activeTab === 'conversations'" class="panel panel-rows">
               <div v-if="convsLoading" class="px-4 py-8 text-center text-[13px] text-fg-3">读取中…</div>
               <template v-else-if="projectConvs.length">
+                <!-- 已有列表、但这次没有刷新：保留原有内容并说明（TASK-11） -->
+                <p v-if="convsError" class="px-4 py-2 text-xs text-warn border-b border-line-0" data-testid="project-convs-stale">
+                  对话列表没有刷新：{{ convsError.label }}。<button type="button" class="text-accent hover:underline" @click="fetchProjectConversations">重试</button>
+                </p>
                 <button v-for="c in projectConvs" :key="c.id" type="button" class="conv-row" @click="openConversation(c.id)">
                   <span class="dot shrink-0" :class="convDot(c)" :title="convState(c)"></span>
                   <span class="flex-1 min-w-0 text-left">
@@ -244,6 +299,13 @@
                   <button type="button" class="btn btn-sm" @click="viewProjectConversations(currentProject)"><i class="ph ph-chats-circle"></i>在开发对话里查看全部</button>
                 </div>
               </template>
+              <!-- 没有读到对话列表：说明原因并可重试，不显示成“这个项目下还没有对话”（TASK-11） -->
+              <div v-else-if="convsError" class="empty" data-testid="project-convs-error">
+                <i class="ph ph-plug"></i>
+                <p class="empty-title">对话没有读到</p>
+                <p>{{ reasonOf(convsError) }}</p>
+                <button type="button" class="btn mt-4" @click="fetchProjectConversations">重试</button>
+              </div>
               <div v-else class="empty">
                 <i class="ph ph-chat-teardrop-text"></i>
                 <p class="empty-title">这个项目下还没有对话</p>
@@ -262,7 +324,7 @@
                     <p class="text-[13px] text-fg mt-2 break-words">{{ versions.dev.message }}</p>
                     <p class="text-xs mt-1.5" :class="versions.dev.dirtyCount > 0 ? 'text-warn' : 'text-fg-3'">{{ versions.dev.dirtyCount > 0 ? `工作区有 ${versions.dev.dirtyCount} 处未提交的改动` : '工作区没有未提交的改动' }}</p>
                   </template>
-                  <p v-else class="text-[13px] text-fg-3">{{ versionsLoading ? '读取中…' : '还没有可用的版本' }}</p>
+                  <p v-else class="text-[13px] text-fg-3">{{ versionsLoading ? '读取中…' : versionsError ? '版本信息没有读到' : '还没有可用的版本' }}</p>
                 </div>
                 <div class="version-card">
                   <div class="flex items-center gap-2 mb-3"><span class="env-tag env-tag-prod">PROD</span><span class="text-xs text-fg-3">生产环境运行最近一次发布的版本</span></div>
@@ -271,9 +333,14 @@
                     <p class="text-[13px] text-fg mt-2 break-words">{{ versions.prod.message }}</p>
                     <p v-if="versions.prod.publishedAt" class="text-xs text-fg-3 mt-1.5">发布于 {{ fmtTime(versions.prod.publishedAt) }}</p>
                   </template>
-                  <p v-else class="text-[13px] text-fg-3">{{ versionsLoading ? '读取中…' : '还没有发布到生产环境' }}</p>
+                  <p v-else class="text-[13px] text-fg-3">{{ versionsLoading ? '读取中…' : versionsError ? '版本信息没有读到' : '还没有发布到生产环境' }}</p>
                 </div>
               </div>
+              <!-- 版本信息没有读到：说明原因并可重试，不显示成“还没有版本”（TASK-11） -->
+              <p v-if="versionsError && !versionsLoading" class="text-xs text-warn" data-testid="project-versions-error">
+                {{ reasonOf(versionsError) }}
+                <button type="button" class="ml-2 text-accent hover:underline" @click="fetchVersions">重试</button>
+              </p>
               <p class="text-xs text-fg-3"><i class="ph ph-info mr-1"></i>所有应用共用同一个代码仓库，版本与回退是整体的。提交历史、整体回退和发布记录在"发布与版本"里。</p>
               <button type="button" class="btn" @click="router.push('/release')"><i class="ph ph-git-branch"></i>打开发布与版本</button>
             </div>
@@ -379,6 +446,7 @@
 
     <!-- 访问密码（DEV / PROD 独立访问） -->
     <PageAccessModal :visible="!!accessPageId" :page="accessPage" @close="accessPageId = null" @changed="onAccessChanged" @ask-ai="askAi" />
+    <AppDeleteModal :visible="!!deleteTarget" :page="deleteTarget" @close="deleteTarget = null" @done="onDeleteDone" />
 
     <!-- 新建 / 编辑项目 -->
     <ProjectFormModal ref="projectFormRef" :visible="projectFormVisible" :project="projectFormProject" :saving="projectSaving"
@@ -430,17 +498,27 @@ import ExportModal from '../components/ExportModal.vue'
 import ProjectFormModal from '../components/ProjectFormModal.vue'
 import ProjectMenu from '../components/ProjectMenu.vue'
 import PageAccessModal from '../components/PageAccessModal.vue'
+import AppDeleteModal from '../components/AppDeleteModal.vue'
 import { useProjects } from '../composables/useProjects'
 import { usePublish, publishStatusLabel, formatDuration } from '../composables/usePublish'
 import { useWorkspace, setCurrentProject, setContextTitle } from '../composables/useWorkspace'
+import { request, reasonOf } from '../utils/api'
 import { stamp } from '../utils/datetime'
 
 const router = useRouter()
 const API = ''
 const {
-  projects, pages, appStatus, prodStatus, appBaseUrl, appProdBaseUrl,
-  currentProjectId, currentProject, standalonePages, appsOf, refresh, fetchPages
+  projects, pages, appStatus, prodStatus, appBaseUrl, appProdBaseUrl, envUrl,
+  currentProjectId, currentProject, standalonePages, appsOf, refresh, fetchPages,
+  projectsState, pagesState, retryWorkspace
 } = useWorkspace()
+
+// ---- 读取情况（TASK-11）：项目或应用没有读到时如实说明，不显示成“还没有应用” ----
+const loadError = computed(() => projectsState.value.error || pagesState.value.error || null)
+const dataLoaded = computed(() => projectsState.value.loaded && pagesState.value.loaded)
+// 左栏里的数量：对应的数据还没有读到过时显示“…”（不显示成 0）
+const projectsCount = computed(() => (projectsState.value.loaded ? String(projects.value.length) : '…'))
+const pagesCount = computed(() => (dataLoaded.value ? String(standalonePages.value.length) : '…'))
 
 // ---- 左栏与当前视图：全部项目 / 某个项目 / 未归属应用 ----
 const projectQuery = ref('')
@@ -541,20 +619,42 @@ async function recheckPublish() {
 publish.onFinished(() => { refresh() })
 
 function openPage(p) {
-  window.open(`${appBaseUrl.value}${p.route_path}`, '_blank')
+  window.open(envUrl('dev', appBaseUrl.value, p.route_path), '_blank')
 }
 function openProdPage(p) {
   if (!appProdBaseUrl.value) {
     alert('生产环境地址未配置 (APP_PROD_EXTERNAL_URL)')
     return
   }
-  window.open(`${appProdBaseUrl.value}${p.route_path}`, '_blank')
+  window.open(envUrl('prod', appProdBaseUrl.value, p.route_path), '_blank')
 }
 
-async function deletePage(id) {
-  if (!confirm('确定删除这个应用？应用代码会从代码卷里删除，无法恢复。')) return
-  await fetch(`${API}/api/pages/${id}`, { method: 'DELETE' })
-  fetchPages()
+// 删除应用（TASK-11-FINAL）：在对话框里选“仅移除控制台登记”还是“彻底删除”。
+// 原来这里是一个确认框，文字说“应用代码会从代码卷里删除”，实际只删了控制台里的登记记录，代码和线上接口都还在。
+const deleteTarget = ref(null)
+const deleteNotice = ref(null)
+function openDelete(page) { deleteNotice.value = null; deleteTarget.value = page }
+
+// 两种方式都不会动历史对话。删除之后刷新项目与应用列表：应用从列表里消失；按项目筛选的条件如果指向了已经不存在的项目，会自动回到“全部项目”
+async function onDeleteDone({ mode, page, result, plan }) {
+  deleteTarget.value = null
+  await refresh()
+  if (mode === 'unregister') {
+    deleteNotice.value = { tone: 'notice-ok', icon: 'ph ph-check-circle', title: `已移除「${page.title}」的登记`, lines: ['代码、页面和接口都还在，照常可以访问；历史对话保留。'] }
+    return
+  }
+  const lines = []
+  const files = result.removed.frontend + result.removed.backend
+  const data = (result.removed.data || []).length
+  lines.push(`删除了 ${files} 个文件${result.removed.icon ? '和它的图标' : ''}${data ? `和 ${data} 个业务数据文件` : ''}${result.removed.backend ? `，下线了 ${plan.will.apis.length} 个接口` : ''}，已提交到代码仓库（${result.commit}）。之后可以在“发布与版本”里回退到之前的版本。`)
+  if (result.keptData && result.keptData.length) lines.push(`业务数据文件没有删除（${result.keptData.join('、')}），原样留在原来的位置；不需要的话请手动处理。`)
+  if (plan.keep.uncertain.length) lines.push(`有 ${plan.keep.uncertain.length} 项内容没有自动删除（拿不准归属或可能被别处使用），需要的话请手动处理。`)
+  let tone = 'notice-ok', icon = 'ph ph-check-circle'
+  if (result.publish === 'failed') { tone = 'notice-warn'; icon = 'ph ph-warning-circle'; lines.push(`生产环境没有重新发布成功：${result.publishNote || '原因未知'}。线上暂时还是旧版本，请到“发布与版本”里手动发布。`) }
+  else if (result.publish === 'started') lines.push('正在重新发布生产环境，结果见“发布与版本”。')
+  else lines.push('生产环境没有在运行，下次发布之后线上不再提供这个应用。')
+  if (result.extraInCommit && result.extraInCommit.length) { tone = 'notice-warn'; icon = 'ph ph-warning-circle'; lines.push(`这次提交里还带上了 ${result.extraInCommit.length} 个不是本次删除产生的改动（${result.extraInCommit.slice(0, 3).join('、')}${result.extraInCommit.length > 3 ? ' 等' : ''}）。`) }
+  deleteNotice.value = { tone, icon, title: `已彻底删除「${page.title}」`, lines }
 }
 
 function startCoCreate(page) {
@@ -638,7 +738,8 @@ async function newProjectConversation(project) {
 }
 async function startBlankConversation() {
   try {
-    const conv = await startConversation({ title: '新对话', appProjectId: currentProjectId.value || undefined })
+    // 项目以“项目列表里确实存在的当前项目”为准，浏览器里记住的旧项目 ID 不带进请求
+    const conv = await startConversation({ title: '新对话', appProjectId: currentProject.value ? currentProjectId.value : undefined })
     openConversation(conv.id)
   } catch (e) {
     alert(e.message || '创建对话失败')
@@ -652,25 +753,31 @@ function viewProjectConversations(project) {
 const projectConvs = ref([])
 const convsTotal = ref(0)
 const convsLoading = ref(false)
+// 最近一次没有读到的原因（见 utils/api.js）：界面上说明原因并可重试，不显示成“这个项目下还没有对话”（TASK-11）
+const convsError = ref(null)
+// 现有列表属于哪个项目：换了项目之后读不到时，旧项目的列表不能留着
+const convsFor = ref('')
 let convsSeq = 0
 async function fetchProjectConversations() {
   const id = currentProject.value?.id
   if (!id) return
   const seq = ++convsSeq
   convsLoading.value = true
-  try {
-    const params = new URLSearchParams({ projectId: id, limit: '20', offset: '0', archived: '0' })
-    const r = await fetch(`${API}/api/conversations/list?${params}`)
-    const d = await r.json()
-    if (seq !== convsSeq) return
-    if (d.success) {
-      projectConvs.value = d.data || []
-      convsTotal.value = typeof d.total === 'number' ? d.total : projectConvs.value.length
-    }
-  } catch {
-  } finally {
-    if (seq === convsSeq) convsLoading.value = false
+  const params = new URLSearchParams({ projectId: id, limit: '20', offset: '0', archived: '0' })
+  const res = await request(`/api/conversations/list?${params}`)
+  if (seq !== convsSeq) return
+  convsLoading.value = false
+  if (!res.ok) {
+    // 还没有这个项目的列表可以保留：清掉别的项目的旧内容
+    if (convsFor.value !== id) { projectConvs.value = []; convsTotal.value = 0 }
+    convsError.value = res
+    return
   }
+  convsError.value = null
+  convsFor.value = id
+  const rows = Array.isArray(res.data) ? res.data : []
+  projectConvs.value = rows
+  convsTotal.value = typeof res.raw.total === 'number' ? res.raw.total : rows.length
 }
 const convState = (c) => (c.running === 'running' ? '执行中' : c.running === 'queued' ? '排队中' : c.running === 'finishing' ? '正在收尾' : '')
 const convDot = (c) => (c.running ? 'bg-warn animate-pulse' : 'bg-line-2')
@@ -684,15 +791,15 @@ function fmtTime(s) {
 // 项目详情里的"版本"
 const versions = ref({ dev: null, prod: null })
 const versionsLoading = ref(false)
+// 最近一次没有读到的原因（见 utils/api.js）：界面上说明原因并可重试，不显示成“还没有版本”（TASK-11）
+const versionsError = ref(null)
 async function fetchVersions() {
   versionsLoading.value = true
-  try {
-    const r = await fetch(`${API}/api/git/versions`)
-    const d = await r.json()
-    if (d.success && d.data) versions.value = { dev: d.data.dev || null, prod: d.data.prod || null }
-  } catch {} finally {
-    versionsLoading.value = false
-  }
+  const res = await request('/api/git/versions')
+  versionsLoading.value = false
+  if (!res.ok) { versionsError.value = res; return }
+  versionsError.value = null
+  if (res.data) versions.value = { dev: res.data.dev || null, prod: res.data.prod || null }
 }
 watch([activeTab, currentProjectId], ([tab]) => {
   if (tab === 'conversations') fetchProjectConversations()
@@ -750,7 +857,7 @@ function onPageAction(action, page, payload) {
     case 'pwaSettings': openPwaSettings(page); break
     case 'shellDebug': openShellDebug(page); break
     case 'exportPage': handleExportPage(page); break
-    case 'delete': deletePage(page.id); break
+    case 'delete': openDelete(page); break
   }
 }
 // 顶栏"新建项目"的入口

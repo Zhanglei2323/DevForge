@@ -17,7 +17,10 @@
           :controlBase="controlLogBase"
           :shellBase="shellLogBase"
           :activeTab="activeTab"
+          :loadState="logLoad"
+          :loadError="logLoadError"
           @update:activeTab="activeTab = $event"
+          @retry="fetchInitialLogs"
           @clear="clearLogs(activeTab)"
           @fix-bug="handleFixBug"
         />
@@ -33,7 +36,7 @@ import LogPanel from '../components/LogPanel.vue'
 import { useLogs } from '../composables/useLogs'
 
 const router = useRouter()
-const { appLogLines, controlLogLines, shellLogLines, appLogBase, controlLogBase, shellLogBase, fetchInitialLogs, clearLogs } = useLogs()
+const { appLogLines, controlLogLines, shellLogLines, appLogBase, controlLogBase, shellLogBase, fetchInitialLogs, clearLogs, logLoad, logLoadError } = useLogs()
 const activeTab = ref('app')
 
 onMounted(() => { fetchInitialLogs() })

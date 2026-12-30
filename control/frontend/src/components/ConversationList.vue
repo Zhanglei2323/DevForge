@@ -37,9 +37,36 @@
     </div>
 
     <div class="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
-      <div v-if="!conversations.length" class="empty py-10">
+      <!-- 没有读到列表（网络异常、服务器异常、数据无法解析…）：如实说“没读到”，提供重试；不显示成“没有对话” -->
+      <div v-if="loadStatus === 'error' && !conversations.length" class="empty py-10" data-testid="conv-load-error" role="alert">
+        <i class="ph ph-plug"></i>
+        <p class="empty-title">对话列表没有读到</p>
+        <p>{{ reasonOf(loadError) }}</p>
+        <button type="button" class="btn btn-sm mt-3" @click="$emit('retry')">重试</button>
+      </div>
+      <!-- 已经显示着上一次读到的列表，这一次没有刷新成功：列表上方说明，内容保留 -->
+      <div v-else-if="loadStatus === 'error'" class="load-stale" data-testid="conv-load-stale" role="alert">
+        <i class="ph ph-plug"></i>
+        <span class="flex-1 min-w-0">列表没有刷新：{{ loadError.label }}</span>
+        <button type="button" class="text-accent hover:underline shrink-0" @click="$emit('retry')">重试</button>
+      </div>
+
+      <div v-else-if="!conversations.length && projectsStatus === 'error' && filterProjectId" class="empty py-10" data-testid="conv-filter-blocked" role="alert">
+        <i class="ph ph-plug"></i>
+        <p class="empty-title">项目列表没有读到，暂时无法按项目筛选对话</p>
+        <p>对话本身不受影响。网络恢复后会自动重试。</p>
+        <button type="button" class="btn btn-sm mt-3" @click="$emit('filter-project', '')">查看全部对话</button>
+      </div>
+
+      <div v-else-if="!conversations.length && waiting" class="empty py-10" data-testid="conv-loading">
+        <i class="ph ph-circle-notch animate-spin"></i>
+        <p>读取中…</p>
+      </div>
+
+      <div v-else-if="!conversations.length" class="empty py-10">
         <i class="ph ph-chat-teardrop-text"></i>
         <p>{{ emptyText }}</p>
+        <button v-if="filterProjectGone" type="button" class="btn btn-sm mt-3" @click="$emit('filter-project', '')">查看全部对话</button>
       </div>
 
       <!-- 按时间分组；置顶的单独一组排在最前 -->
@@ -122,6 +149,7 @@
 <script setup>
 import { ref, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { clock, day } from '../utils/datetime'
+import { reasonOf } from '../utils/api'
 
 const props = defineProps({
   conversations: Array,
@@ -142,11 +170,16 @@ const props = defineProps({
   query: { type: String, default: '' },
   hasMore: { type: Boolean, default: false },
   total: { type: Number, default: 0 },
-  loading: { type: Boolean, default: false }
+  loading: { type: Boolean, default: false },
+  // 列表的读取情况（TASK-11）：idle | loading | ready | error；没有读到时 loadError 是原因（见 utils/api.js）
+  loadStatus: { type: String, default: 'ready' },
+  loadError: { type: Object, default: null },
+  // 项目列表的读取情况（idle | loading | ready | error）：按项目筛选时，要先确认这个项目还在，才能说“这个项目下没有对话”
+  projectsStatus: { type: String, default: 'ready' }
 })
 const emit = defineEmits([
   'select', 'create', 'delete', 'rename', 'toggle-watch', 'toggle-watch-filter',
-  'search', 'filter-project', 'toggle-archived', 'load-more', 'pin', 'archive', 'set-project', 'open-tasks'
+  'search', 'filter-project', 'toggle-archived', 'load-more', 'pin', 'archive', 'set-project', 'open-tasks', 'retry'
 ])
 
 const editingId = ref(null)
@@ -244,10 +277,18 @@ const groups = computed(() => {
 
 const remaining = computed(() => Math.max(0, props.total - props.conversations.length))
 
+// 筛选的项目还在不在：项目列表读到之后才能判断
+const projectsReady = computed(() => props.projectsStatus === 'ready')
+const filterProjectGone = computed(() => !!props.filterProjectId && projectsReady.value && !props.projects.some(p => p.id === props.filterProjectId))
+// 还不能下结论的时刻：第一次读取还没有返回；或者按项目筛选、而项目列表还没读到
+// （这期间服务端按一个可能已经不存在的项目返回了空列表，不能据此显示“这个项目下还没有对话”）
+const waiting = computed(() => (props.loadStatus !== 'ready' && props.loadStatus !== 'error')
+  || (!!props.filterProjectId && !projectsReady.value && props.projectsStatus !== 'error'))
+
 const emptyText = computed(() => {
   if (props.showWatchOnly) return '暂无待查看项'
   if (props.query) return `没有找到“${props.query}”相关的对话`
-  if (props.filterProjectId) return '这个项目下还没有对话'
+  if (props.filterProjectId) return filterProjectGone.value ? '筛选的项目已经不存在，对话没有被删除' : '这个项目下还没有对话'
   if (props.archivedView) return '没有已归档的对话'
   return '暂无对话'
 })
@@ -296,6 +337,21 @@ function fmt(s) {
   transition: background-color 0.15s;
 }
 .new-btn:hover { background: var(--accent-hover); }
+/* 这一次没有刷新成功：上一次读到的列表保留，上方说明原因并提供重试（TASK-11） */
+.load-stale {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 2px 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.load-stale > i { flex: none; font-size: 14px; color: var(--danger); }
 .fchip {
   flex: none;
   height: 24px;

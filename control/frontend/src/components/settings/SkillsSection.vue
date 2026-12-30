@@ -92,6 +92,18 @@
       </div>
     </div>
 
+    <!-- 还在读取 / 没有读到清单：如实说明并可重试，不显示成“暂无 Skills”（TASK-11） -->
+    <div v-else-if="skillsLoading" class="empty">
+      <i class="ph ph-circle-notch animate-spin"></i>
+      <p>读取中…</p>
+    </div>
+    <div v-else-if="skillsError" class="empty" data-testid="skills-load-error" role="alert">
+      <i class="ph ph-plug"></i>
+      <p class="empty-title">Skills 没有读到</p>
+      <p>{{ reasonOf(skillsError) }}</p>
+      <button type="button" class="btn btn-sm mt-3" @click="fetchSkills">重试</button>
+    </div>
+
     <!-- 空状态 -->
     <div v-else class="empty">
       <i class="ph ph-puzzle-piece"></i>
@@ -103,11 +115,15 @@
 
 <script setup>
 import { ref, watch } from 'vue'
+import { request, reasonOf } from '../../utils/api'
 
 const props = defineProps({ visible: Boolean })
 const API = ''
 
 const skills = ref([])
+// 读取情况（TASK-11）：没有读到清单时记下原因（见 utils/api.js），界面上说明原因并可重试
+const skillsLoading = ref(false)
+const skillsError = ref(null)
 const showCreateForm = ref(false)
 const expandedSkill = ref(null)
 const newSkill = ref({ name: '', description: '', content: '' })
@@ -116,11 +132,12 @@ const editSkillData = ref({ name: '', description: '', content: '' })
 const editSkillSaving = ref(false)
 
 async function fetchSkills() {
-  try {
-    const r = await fetch(`${API}/api/skills`)
-    const d = await r.json()
-    if (d.success) skills.value = d.data
-  } catch {}
+  skillsLoading.value = true
+  const res = await request(`${API}/api/skills`)
+  skillsLoading.value = false
+  if (!res.ok) { skillsError.value = res; return }
+  skillsError.value = null
+  skills.value = Array.isArray(res.data) ? res.data : []
 }
 
 function viewSkill(skill) {

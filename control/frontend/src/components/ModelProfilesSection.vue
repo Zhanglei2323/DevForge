@@ -32,6 +32,13 @@
       <p class="text-[11px] text-fg-3 mt-2.5 leading-5"><i class="ph ph-info mr-1"></i>「测试接口」「测试 CLI」各是一次真实调用，费用很小；接口测试给出准确的失败原因，CLI 测试说明按真实任务的调用方式能否跑通。</p>
     </div>
 
+    <!-- 清单没有读到：如实说“没读到”并提供重试，不显示成“暂无模型配置”（TASK-11） -->
+    <div v-else-if="!loading && loadError" class="empty" data-testid="profiles-load-error" role="alert">
+      <i class="ph ph-plug"></i>
+      <p class="empty-title">模型配置没有读到</p>
+      <p>{{ loadError }}</p>
+      <button type="button" class="btn btn-sm mt-3" @click="reload">重试</button>
+    </div>
     <div v-else-if="!loading" class="empty">
       <i class="ph ph-cpu"></i>
       <p class="empty-title">暂无模型配置</p>
@@ -78,6 +85,7 @@ const profiles = ref([])
 const providers = ref([])
 const providersLoaded = ref(false)
 const loading = ref(true)
+const loadError = ref('')        // 清单没有读到的原因（读到之后清空）；为空且 profiles 为空才是“暂无模型配置”
 const formOpen = ref(false)
 const editing = ref(null)          // 正在编辑的配置；null 表示新增
 const saving = ref(false)
@@ -120,8 +128,10 @@ async function fetchProfiles() {
   ])
   if (list.ok) {
     profiles.value = Array.isArray(list.data) ? list.data : []
-  } else if (!profiles.value.length) {
-    showMessage(`读取模型配置失败：${list.error}`, true)
+    loadError.value = ''
+  } else {
+    loadError.value = list.error
+    if (!profiles.value.length) showMessage(`读取模型配置失败：${list.error}`, true)
   }
   if (meta) {
     if (meta.ok && Array.isArray(meta.data && meta.data.providers)) {
@@ -133,6 +143,9 @@ async function fetchProfiles() {
   }
   loading.value = false
 }
+
+/** 没读到清单时重新读取（提示里的“重试”） */
+function reload() { loading.value = true; return fetchProfiles() }
 
 /** 测试接口顺带返回了这份配置的最新状态：先合并进来，界面立刻反映结果 */
 function mergeProfile(profile) {

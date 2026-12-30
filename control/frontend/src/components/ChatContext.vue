@@ -17,7 +17,7 @@
           </div>
           <div class="mt-1 pl-6 text-xs leading-5 text-fg-3 tabular-nums">{{ projectApps.length }} 个应用 · {{ project.conversation_count || 0 }} 个对话</div>
           <div v-if="projectApps.length" class="mt-2 pl-6 flex flex-col gap-0.5">
-            <a v-for="app in projectApps.slice(0, 6)" :key="app.id" class="ctx-link" :href="devBaseUrl + app.route_path" target="_blank" rel="noopener" :title="`在开发环境打开 ${app.route_path}`">
+            <a v-for="app in projectApps.slice(0, 6)" :key="app.id" class="ctx-link" :href="envUrl('dev', devBaseUrl, app.route_path)" target="_blank" rel="noopener" :title="`在开发环境打开 ${app.route_path}`">
               <span class="dot shrink-0" :class="app.status === 'active' ? 'bg-ok' : 'bg-line-2'"></span>
               <span class="truncate">{{ app.title }}</span>
             </a>
@@ -49,7 +49,7 @@
       <section v-if="mentionedApps.length" class="ctx-sec">
         <h3 class="ctx-label">引用的应用</h3>
         <div class="flex flex-col gap-0.5">
-          <a v-for="app in mentionedApps" :key="app.id" class="ctx-link" :href="devBaseUrl + app.route_path" target="_blank" rel="noopener" :title="`在开发环境打开 ${app.route_path}`">
+          <a v-for="app in mentionedApps" :key="app.id" class="ctx-link" :href="envUrl('dev', devBaseUrl, app.route_path)" target="_blank" rel="noopener" :title="`在开发环境打开 ${app.route_path}`">
             <i class="ph ph-browser text-fg-2 shrink-0"></i>
             <span class="truncate">{{ app.title }}</span>
             <code class="mono text-fg-3 truncate max-w-[7rem] ml-auto">{{ app.route_path }}</code>
@@ -75,6 +75,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { envUrl } from '../composables/useWorkspace.js'
 
 const props = defineProps({
   conversation: { type: Object, default: null },

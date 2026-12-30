@@ -12,8 +12,17 @@
   <!-- 默认 favicon 是 DevForge 的品牌标识；开发环境与生产环境的图标由 main.js 按环境切换（右下角小圆点区分） -->
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" data-default />
   <title>DevForge</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <!-- Inter 字体在页面显示之后再加载（TASK-11，已知问题第 37 项）：原来样式表写在这里，它没加载完（或超时）之前
+       下面的脚本不会执行，访问不到 Google Fonts 的网络里应用页面会一直空白。现在改为不阻塞页面：
+       能访问时字体随后换上，访问不到时使用系统字体 -->
+  <script>
+    (function () {
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = 'https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap';
+      document.head.appendChild(link);
+    })();
+  </script>
 </head>
 <body>
   <div id="app"></div>

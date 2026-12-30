@@ -39,6 +39,7 @@ import modelProfilesRoutes from './routes/model-profiles.routes.js';
 import tasksRoutes from './routes/tasks.routes.js';
 import pageAccessRoutes from './routes/page-access.routes.js';
 import publishRoutes from './routes/publish.routes.js';
+import appRemovalRoutes from './routes/app-removal.routes.js';   // 彻底删除应用（TASK-11-FINAL；只新增接口）
 import { WebSocketServer as ShellWss, WebSocket } from 'ws';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -219,6 +220,7 @@ app.use(modelProfilesRoutes);
 app.use(tasksRoutes);
 app.use(pageAccessRoutes);
 app.use(publishRoutes);
+app.use(appRemovalRoutes);
 app.use(pagesRoutes);
 app.use(skillsRoutes);
 app.use(uiStylesRoutes);

@@ -194,6 +194,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { createReconnectingSocket } from '../utils/reconnecting-socket'
+import { envUrl } from '../composables/useWorkspace.js'
 import {
   buildRequirementText, checkAppBaseUrl, isLegacyInspectorMessage, normalizePage, normalizeTaskEvent, pageIframeUrl,
   parseVisualEditMessage, resolveAppBaseUrl
@@ -518,7 +519,7 @@ function openConversation() {
 }
 
 function openInNewWindow() {
-  if (loadState.value === 'ready') window.open(`${appBaseUrl.value}${page.value.route_path}`, '_blank')
+  if (loadState.value === 'ready') window.open(envUrl('dev', appBaseUrl.value, page.value.route_path), '_blank')
 }
 
 watch(() => route.query.pageId, load)

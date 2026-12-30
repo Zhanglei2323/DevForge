@@ -92,12 +92,13 @@ const server = http.createServer(app);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-function call(path, { cookie = '', entry = ENTRY } = {}) {
+function call(path, { cookie = '', entry = ENTRY, headers = {} } = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request(base + path, { headers: { ...(cookie ? { Cookie: cookie } : {}), ...(entry ? { 'X-Devforge-Entry': entry } : {}) } }, (res) => {
+    const req = http.request(base + path, { headers: { ...(cookie ? { Cookie: cookie } : {}), ...(entry ? { 'X-Devforge-Entry': entry } : {}), ...headers } }, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', setCookie: res.headers['set-cookie'] || [], body }));
+      res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location || '', setCookie: res.headers['set-cookie'] || [], body,
+        type: res.headers['content-type'] || '', cache: res.headers['cache-control'] || '' }));
     });
     req.on('error', reject);
     req.end();
@@ -150,27 +151,39 @@ let accessCookie = '';
 await atest('换发：令牌有效 → 发只属于应用主机名的 Cookie，跳回原路径', async () => {
   const r = await call(`/__devforge/auth/todo-list?${dev.TOKEN_QUERY}=${issued}&cocreate=1&visualEdit=1`);
   assert.equal(r.status, 302); assert.equal(r.location, '/todo-list?cocreate=1&visualEdit=1');
-  assert.equal(r.setCookie.length, 1);
-  const c = r.setCookie[0];
+  // 两个 Cookie：应用授权，加上记“控制台自己的公开地址”的那一个（TASK-11-CLOSE，应用页面授权失效时用它回去重新授权）
+  assert.equal(r.setCookie.length, 2);
+  const c = r.setCookie.find((x) => x.startsWith(`${dev.COOKIE_NAME}=`));
+  assert.ok(c, '有应用授权 Cookie');
   const lower = c.toLowerCase();
   accessCookie = c.split(';')[0];
-  assert.ok(accessCookie.startsWith(`${dev.COOKIE_NAME}=`));
   for (const flag of ['httponly', 'samesite=lax', 'path=/', 'max-age=']) assert.ok(lower.includes(flag), flag);
   assert.ok(!lower.includes('domain='));       // 不带 Domain：只属于应用自己的主机名
   assert.ok(!c.includes('self_session'));
+  const origin = r.setCookie.find((x) => x.startsWith(`${dev.CONSOLE_COOKIE}=`));
+  // 值按 Cookie 的惯例做了百分号编码（Express 默认），读取的一方要解码。本机直连时就是请求里的 Host
+  assert.equal((origin || '').split(';')[0], `${dev.CONSOLE_COOKIE}=${encodeURIComponent(base)}`);
+  const originLower = (origin || '').toLowerCase();
+  for (const flag of ['httponly', 'samesite=lax', 'path=/', 'max-age=2592000']) assert.ok(originLower.includes(flag), flag);
+  assert.ok(!originLower.includes('domain='));
+});
+await atest('入口：控制台的公开地址取自转发头（经公网入口时由 Nginx 写入），格式不对时不记', async () => {
+  const viaProxy = await call('/__devforge/entry-dev/x', { cookie: sessionCookie, headers: { 'X-Forwarded-Host': 'console.example', 'X-Forwarded-Proto': 'https' } });
+  assert.equal(viaProxy.status, 302);
+  const t = new URL(viaProxy.location).searchParams.get(dev.TOKEN_QUERY);
+  const r = await call(`/__devforge/auth/x?${dev.TOKEN_QUERY}=${t}`);
+  const origin = r.setCookie.find((x) => x.startsWith(`${dev.CONSOLE_COOKIE}=`)) || '';
+  assert.equal(origin.split(';')[0], `${dev.CONSOLE_COOKIE}=${encodeURIComponent('https://console.example')}`);
+  // 取地址的两个函数只认规范的“协议 + 主机名（可带端口）”，别的一律返回空串
+  assert.equal(dev.consoleOriginOf({ host: 'Console.Example:8443 ', 'x-forwarded-proto': 'https, http' }), 'https://console.example:8443');
+  assert.equal(dev.consoleOriginOf({ host: 'a.example', 'x-forwarded-host': 'evil.example, a.example' }), 'http://evil.example');
+  for (const bad of [{ host: '' }, { host: 'a.example/path' }, { host: 'a b' }, { host: 'user@a.example' }, { host: '[::1]' }]) assert.equal(dev.consoleOriginOf(bad), '', JSON.stringify(bad));
+  assert.equal(dev.entryOf({ 'x-devforge-entry': 'https://app.example///' }), 'https://app.example');
+  for (const bad of ['', 'http://app.example', 'https://app.example/x', 'https://user@app.example', 'https://app.example?x=1', 'https://[::1]']) assert.equal(dev.entryOf({ 'x-devforge-entry': bad }), '', bad);
 });
 await atest('换发：没有指明应用主机名时不换发', async () => {
   const t = new URL((await call('/__devforge/entry-prod/x', { cookie: sessionCookie })).location).searchParams.get(dev.TOKEN_QUERY);
   const r = await call(`/__devforge/auth/x?${dev.TOKEN_QUERY}=${t}`, { entry: '' });
-  assert.equal(r.status, 401); assert.equal(r.setCookie.length, 0);
-});
-await atest('核对：把授权 Cookie 拿到别的应用主机名上 → 401', async () => {
-  assert.equal((await call('/__devforge/check', { cookie: accessCookie, entry: 'https://prod.example' })).status, 401);
-  assert.equal((await call('/__devforge/check', { cookie: accessCookie, entry: ENTRY + '/evil' })).status, 401);
-  assert.equal((await call('/__devforge/check', { cookie: accessCookie, entry: ENTRY + '/' })).status, 204);   // 末尾斜杠不算另一个主机名
-});
-await atest('换发：同一个令牌再用一次 → 401', async () => {
-  const r = await call(`/__devforge/auth/todo-list?${dev.TOKEN_QUERY}=${issued}`);
   assert.equal(r.status, 401); assert.equal(r.setCookie.length, 0);
 });
 await atest('核对：把授权 Cookie 拿到别的应用主机名上 → 401', async () => {
@@ -190,10 +203,21 @@ await atest('核对：带有效的应用授权 Cookie → 204；不带 / 伪造 
 await atest('核对：控制台退出登录后 → 401', async () => {
   const other = `self_session=${auth.createSession('unit-user', process.env.AUTH_PASSWORD).token}`;
   const t = new URL((await call('/__devforge/entry-dev/x', { cookie: other })).location).searchParams.get(dev.TOKEN_QUERY);
-  const s = (await call(`/__devforge/auth/x?${dev.TOKEN_QUERY}=${t}`)).setCookie[0].split(';')[0];
+  const s = (await call(`/__devforge/auth/x?${dev.TOKEN_QUERY}=${t}`)).setCookie.find((x) => x.startsWith(`${dev.COOKIE_NAME}=`)).split(';')[0];
   assert.equal((await call('/__devforge/check', { cookie: s, entry: ENTRY })).status, 204);
   auth.destroySession(other.slice('self_session='.length));
   assert.equal((await call('/__devforge/check', { cookie: s, entry: ENTRY })).status, 401);
+});
+await atest('探测（TASK-11-CLOSE）：应用主机名上的 /__devforge/auth?devforge_ping=1 只回答一张 1×1 图片，不发 Cookie、不进缓存；不需要令牌，也不指明应用主机名', async () => {
+  for (const entry of [ENTRY, '']) {
+    const r = await call('/__devforge/auth?devforge_ping=1', { entry });
+    assert.equal(r.status, 200); assert.match(r.type, /^image\/svg\+xml/); assert.equal(r.cache, 'no-store');
+    assert.equal(r.setCookie.length, 0); assert.equal(r.location, '');
+    assert.match(r.body, /^<svg [^>]*width="1" height="1"><\/svg>$/);
+  }
+  // 探测路径下面带着原路径、或者探测参数不是 1 时，仍然按换发处理（没有令牌就是 401）
+  assert.equal((await call('/__devforge/auth/todo-list?devforge_ping=1')).status, 401);
+  assert.equal((await call('/__devforge/auth?devforge_ping=yes')).status, 401);
 });
 server.close();
 

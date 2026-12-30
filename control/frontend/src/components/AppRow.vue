@@ -43,6 +43,7 @@
 <script setup>
 import { computed } from 'vue'
 import PageMenu from './PageMenu.vue'
+import { envUrl } from '../composables/useWorkspace.js'
 
 const props = defineProps({
   page: { type: Object, required: true },
@@ -56,8 +57,9 @@ const props = defineProps({
 defineEmits(['action'])
 
 const prodAvailable = computed(() => !!props.prodBaseUrl)
-const devUrl = computed(() => `${props.devBaseUrl}${props.page.route_path}`)
-const prodUrl = computed(() => `${props.prodBaseUrl}${props.page.route_path}`)
+// 从控制台打开：控制台和应用不在同一个主机名上、入口走得通时，从入口进去（TASK-11-CLOSE，见 utils/env-links.js）
+const devUrl = computed(() => envUrl('dev', props.devBaseUrl, props.page.route_path))
+const prodUrl = computed(() => envUrl('prod', props.prodBaseUrl, props.page.route_path))
 const projectName = computed(() => {
   if (!props.showProject || !props.page.app_project_id) return ''
   const project = (props.projects || []).find((p) => p.id === props.page.app_project_id)

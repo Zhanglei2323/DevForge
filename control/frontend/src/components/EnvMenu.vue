@@ -2,13 +2,14 @@
   <!-- 开发环境（DEV）或生产环境（PROD）的入口与操作。顶栏的下拉菜单和窄屏导航抽屉共用这一份内容，两处不会不一致 -->
   <div class="env-menu">
     <div class="menu-label">{{ title }}</div>
-    <a class="menu-item" :href="baseUrl" target="_blank" rel="noopener">
+    <!-- 链接经 envUrl：控制台和应用不在同一个主机名上、入口走得通时，从入口进去（TASK-11-CLOSE，见 utils/env-links.js） -->
+    <a class="menu-item" :href="envUrl(which, baseUrl)" target="_blank" rel="noopener">
       <i class="ph ph-arrow-square-out"></i><span class="flex-1">{{ isProd ? '打开生产环境首页' : '打开开发环境首页' }}</span>
     </a>
     <template v-if="apps.length">
       <div class="menu-sep"></div>
       <div class="menu-label">{{ appsLabel }}</div>
-      <a v-for="p in apps" :key="p.id" class="menu-item" :href="baseUrl + p.route_path" target="_blank" rel="noopener">
+      <a v-for="p in apps" :key="p.id" class="menu-item" :href="envUrl(which, baseUrl, p.route_path)" target="_blank" rel="noopener">
         <span class="w-4 flex justify-center shrink-0"><span class="dot" :class="pageDot(p)"></span></span>
         <span class="flex-1 truncate">{{ p.title }}</span>
         <span class="mono text-fg-3 truncate max-w-[7rem]">{{ p.route_path }}</span>
@@ -34,6 +35,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { envUrl } from '../composables/useWorkspace.js'
 
 const props = defineProps({
   // dev = 开发环境，prod = 生产环境

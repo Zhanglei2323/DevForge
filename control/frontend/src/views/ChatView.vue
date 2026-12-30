@@ -21,6 +21,10 @@
       :hasMore="listState.hasMore"
       :total="listState.total"
       :loading="listState.loading"
+      :loadStatus="listState.status"
+      :loadError="listState.error"
+      :projectsStatus="projectsState.status"
+      @retry="retryList"
       @select="onSelect"
       @create="createConv"
       @delete="deleteConv"
@@ -39,9 +43,17 @@
 
     <div class="flex-1 flex flex-col min-w-0 min-h-0">
       <!-- 提示条：切换模型后的恢复说明、选定的配置被停用等 -->
-      <div v-if="activeNotice" class="shrink-0 flex items-start gap-2 px-4 py-2 text-xs leading-5 bg-amber-50 border-b border-amber-200 text-amber-600">
+      <div v-if="activeNotice" class="shrink-0 flex items-start gap-2 px-4 py-2 text-xs leading-5 bg-amber-50 border-b border-amber-200 text-amber-600" data-testid="chat-notice" role="status">
         <i class="ph ph-warning-circle text-base mt-px shrink-0"></i>
         <span>{{ activeNotice }}</span>
+        <button v-if="actionError" type="button" class="btn btn-sm shrink-0 -my-1" @click="actionError = ''" title="关闭提示">知道了</button>
+      </div>
+
+      <!-- 对话内容没有读到：如实说明原因并提供重试，不显示成一条空对话 -->
+      <div v-if="messagesError" class="shrink-0 flex items-start gap-2 px-4 py-2 text-xs leading-5 bg-red-50 border-b border-red-200 text-red-400" data-testid="messages-error" role="alert">
+        <i class="ph ph-plug text-base mt-px shrink-0"></i>
+        <span class="flex-1 min-w-0">对话内容没有读到：{{ reasonOf(messagesError) }}</span>
+        <button type="button" class="btn btn-sm shrink-0 -my-0.5" @click="retryMessages">重试</button>
       </div>
 
       <ChatPanel
@@ -55,6 +67,8 @@
         :pages="pages"
         :skills="skills"
         :uiStyles="uiStyles"
+        :mentionError="mentionError"
+        :uiStylesError="uiStylesError"
         :queuedMessageIds="currentQueuedMessageIds"
         :flowState="flowState"
         :listCollapsed="listCollapsed"
@@ -66,6 +80,8 @@
         @toggle-context="toggleContext"
         @toggle-watch-msg="toggleWatchMsg"
         @remove-queued="removeQueuedMessage"
+        @retry-mention="retryMention"
+        @retry-ui-styles="fetchUiStyles"
       >
         <template #header-actions>
           <!-- 本次任务使用的模型：发送前就能看到；点击可以为这个会话换一份配置 -->
@@ -97,7 +113,12 @@
                   <span class="block text-[11px] text-fg-3">新任务使用当时的默认配置{{ modelInfo && modelInfo.default ? `（现在是「${modelInfo.default.name}」）` : '' }}</span>
                 </span>
               </button>
-              <div v-if="modelInfo && !modelInfo.effective" class="px-3 py-2 text-[11px] text-fg-3 leading-snug">
+              <!-- 模型配置没有读到：说明原因，可以重试；不显示成“没有任何模型配置” -->
+              <div v-if="modelError" class="px-3 py-2 text-[11px] text-err leading-snug" data-testid="model-load-error">
+                模型配置没有读到：{{ reasonOf(modelError) }}。
+                <button type="button" class="text-accent hover:underline" @click="retryModel">重试</button>
+              </div>
+              <div v-else-if="modelInfo && !modelInfo.effective" class="px-3 py-2 text-[11px] text-fg-3 leading-snug">
                 还没有任何模型配置，任务沿用 Claude CLI 自己的全局配置。可以在「设置 → 模型配置」里添加。
               </div>
             </div>
@@ -194,7 +215,8 @@ import ConversationList from '../components/ConversationList.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import ChatContext from '../components/ChatContext.vue'
 import { createReconnectingSocket } from '../utils/reconnecting-socket'
-import { useWorkspace, setCurrentProject, setContextTitle } from '../composables/useWorkspace'
+import { request, reasonOf } from '../utils/api'
+import { useWorkspace, setCurrentProject, setContextTitle, RECONNECTED } from '../composables/useWorkspace'
 
 const router = useRouter()
 const route = useRoute()
@@ -227,36 +249,40 @@ const conversationQueuedMsgs = ref(new Map())
 
 // App pages 列表（用于 @mention）
 const pages = ref([])
+const pagesError = ref(null)
 // Skills 列表（用于 @mention）
 const skills = ref([])
+const skillsError = ref(null)
 // UI 风格列表（用于 @@ 触发）
 const uiStyles = ref([])
+const uiStylesError = ref(null)
+// 输入 @ 时候选面板的原因：列表是空的、又有一项没有读到时，面板里说明原因并提供重试（原来失败和“确实没有”分不出来）
+const mentionError = computed(() => (!pages.value.length ? pagesError.value : (!skills.value.length ? skillsError.value : null)))
 // 项目列表（会话可以归属到项目；侧栏按项目筛选）—— 与顶栏的"当前项目"共用同一份
-const { projects, currentProjectId, appBaseUrl, appsOf, loginUser } = useWorkspace()
+const { projects, projectsState, currentProject, currentProjectId, appBaseUrl, appsOf, loginUser } = useWorkspace()
 const userLabel = computed(() => loginUser.value || '我')
 
+// 这三个列表没有读到时保留上一次读到的内容，并记下原因（见 utils/api.js）
 async function fetchPages() {
-  try {
-    const r = await fetch(`${API}/api/pages`)
-    const d = await r.json()
-    if (d.success) pages.value = d.data || []
-  } catch {}
+  const res = await request(`${API}/api/pages`)
+  if (res.ok) pages.value = res.data || []
+  pagesError.value = res.ok ? null : res
 }
 
 async function fetchSkills() {
-  try {
-    const r = await fetch(`${API}/api/skills`)
-    const d = await r.json()
-    if (d.success) skills.value = d.data || []
-  } catch {}
+  const res = await request(`${API}/api/skills`)
+  if (res.ok) skills.value = res.data || []
+  skillsError.value = res.ok ? null : res
 }
 
 async function fetchUiStyles() {
-  try {
-    const r = await fetch(`${API}/api/ui-styles`)
-    const d = await r.json()
-    if (d.success) uiStyles.value = d.data || []
-  } catch {}
+  const res = await request(`${API}/api/ui-styles`)
+  if (res.ok) uiStyles.value = res.data || []
+  uiStylesError.value = res.ok ? null : res
+}
+function retryMention() {
+  if (!pages.value.length) fetchPages()
+  if (!skills.value.length) fetchSkills()
 }
 
 // ---- 布局：会话列表可收起，右侧上下文可展开 / 收起（记在浏览器里） ----
@@ -332,20 +358,19 @@ const currentQueuedMessageIds = computed(() => {
 
 async function removeQueuedMessage(messageId) {
   if (!activeId.value) return
-  try {
-    await fetch(`${API}/api/conversations/${activeId.value}/queue/${messageId}`, { method: 'DELETE' })
-    // 本地乐观更新
-    const set = conversationQueuedMsgs.value.get(activeId.value)
-    if (set) {
-      set.delete(messageId)
-      if (set.size === 0) conversationQueuedMsgs.value.delete(activeId.value)
-      conversationQueuedMsgs.value = new Map(conversationQueuedMsgs.value)
-    }
-    // 从消息列表中移除
-    messages.value = messages.value.filter(m => m.id !== messageId)
-  } catch (e) {
-    console.error('Remove queued message failed:', e)
+  const id = activeId.value
+  // 没有移除成功时这条消息留在排队里，并说明原因（原来失败时只在浏览器控制台里记一笔，界面上没有任何反应）
+  const res = await request(`${API}/api/conversations/${id}/queue/${messageId}`, { method: 'DELETE' })
+  if (!res.ok) { showActionError(`移除排队消息没有成功：${res.error}`); return }
+  // 本地更新
+  const set = conversationQueuedMsgs.value.get(id)
+  if (set) {
+    set.delete(messageId)
+    if (set.size === 0) conversationQueuedMsgs.value.delete(id)
+    conversationQueuedMsgs.value = new Map(conversationQueuedMsgs.value)
   }
+  // 从消息列表中移除
+  if (activeId.value === id) messages.value = messages.value.filter(m => m.id !== messageId)
 }
 
 // 并行确认弹窗
@@ -367,7 +392,8 @@ const runningTasks = computed(() => {
 const convIndex = ref(new Map())
 // 按项目筛选与顶栏的"当前项目"是同一件事：带着 ?project= 进来时以它为准
 const initialProject = typeof route.query.project === 'string' && route.query.project ? route.query.project : currentProjectId.value
-const listState = ref({ q: '', projectId: initialProject, archived: false, total: 0, hasMore: false, loading: false })
+// status：idle | ready | error（没有读到列表时 error 里是原因；界面上显示“没有读到”并提供重试，不显示成“没有对话”）
+const listState = ref({ q: '', projectId: initialProject, archived: false, total: 0, hasMore: false, loading: false, status: 'idle', error: null })
 const PAGE_SIZE = 100
 let listSeq = 0          // 只采用最后一次请求的结果
 
@@ -393,36 +419,64 @@ const currentTitle = computed(() => {
 // 顶栏"/"后面显示当前对话的标题
 watch(currentTitle, (title) => { setContextTitle(title === '选择一个对话' ? '' : title) }, { immediate: true })
 
+const filterKey = () => { const { q, projectId, archived } = listState.value; return JSON.stringify([q, projectId, archived]) }
+let loadedFilter = null      // 当前显示的列表是在哪一组筛选条件下读到的
+
 async function fetchConvs({ append = false } = {}) {
   const { q, projectId, archived } = listState.value
   const seq = ++listSeq
+  const filter = filterKey()
   const offset = append ? conversations.value.length : 0
   const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset), archived: archived ? '1' : '0' })
   if (q) params.set('q', q)
   if (projectId) params.set('projectId', projectId)
   listState.value.loading = true
-  try {
-    const r = await fetch(`${API}/api/conversations/list?${params}`)
-    const d = await r.json()
-    if (seq !== listSeq) return          // 期间筛选条件变了，或又发了一次请求：丢弃这次的结果
-    if (d.success) {
-      const rows = d.data || []
-      conversations.value = append ? [...conversations.value, ...rows] : rows
-      rows.forEach(indexRow)
-      listState.value.total = typeof d.total === 'number' ? d.total : rows.length
-      listState.value.hasMore = conversations.value.length < listState.value.total
-      if (!activeId.value && rows.length) {
-        const saved = localStorage.getItem('activeConvId')
-        const found = saved && rows.find(c => c.id === saved)
-        activeId.value = found ? saved : rows[0].id
-        localStorage.setItem('activeConvId', activeId.value)
-      }
-    }
-  } catch {
-  } finally {
-    if (seq === listSeq) listState.value.loading = false
+  const res = await request(`${API}/api/conversations/list?${params}`)
+  if (seq !== listSeq) return          // 期间筛选条件变了，或又发了一次请求：丢弃这次的结果
+  listState.value.loading = false
+  // 没有读到列表：记下原因，界面据此显示“没有读到”和重试，不显示成“没有对话”。
+  // 已经显示的内容保留；但如果筛选条件变了（换了项目、输了关键词），旧内容不属于现在的筛选，清掉
+  const failed = (error) => {
+    if (!append && loadedFilter !== filter) { conversations.value = []; listState.value.total = 0; listState.value.hasMore = false; loadedFilter = null }
+    listState.value.status = 'error'
+    listState.value.error = error
+  }
+  if (!res.ok) return failed(res)
+  const d = res.raw || {}
+  if (!Array.isArray(d.data)) return failed({ kind: 'parse', label: '数据解析异常', error: '控制台返回的列表格式不正确' })
+  const rows = d.data
+  conversations.value = append ? [...conversations.value, ...rows] : rows
+  rows.forEach(indexRow)
+  listState.value.total = typeof d.total === 'number' ? d.total : rows.length
+  listState.value.hasMore = conversations.value.length < listState.value.total
+  listState.value.status = 'ready'
+  listState.value.error = null
+  loadedFilter = filter
+  if (!activeId.value && rows.length) {
+    const saved = localStorage.getItem('activeConvId')
+    const found = saved && rows.find(c => c.id === saved)
+    activeId.value = found ? saved : rows[0].id
+    localStorage.setItem('activeConvId', activeId.value)
   }
 }
+const retryList = () => fetchConvs()
+
+/**
+ * 按项目筛选的条件要和服务端的项目列表对得上。项目可能在另一台设备（或别的窗口）上被删除，
+ * 地址栏里的 ?project= 也可能指向一个已经不存在的项目：这时不再按它筛选——否则列表是空的，
+ * 而顶栏显示的是“全部项目”，看起来就像对话都不见了。
+ */
+function reconcileProjectFilter() {
+  if (!projectsState.value.loaded) return false
+  const id = listState.value.projectId
+  if (!id || projects.value.some(p => p.id === id)) return false
+  listState.value = { ...listState.value, projectId: '', q: '' }
+  showActionError('筛选的项目已经不存在，已改为显示全部对话')
+  fetchConvs()
+  return true          // 已经重新读了一次列表
+}
+// 项目列表在本页面挂载之后才读到（通常如此）：读到时核对。挂载时项目列表可能已经读到了，所以 onMounted 里也核对一次
+watch(projectsState, reconcileProjectFilter)
 
 let listRefreshTimer = null
 // 别的窗口改了某个会话（置顶、归档、换项目）：先更新已知信息，稍后刷新一次列表
@@ -454,12 +508,18 @@ function onFilterConversations(e) {
   showWatchOnly.value = false
   setCurrentProject(projectId)
   fetchConvs()
+  reconcileProjectFilter()
 }
-// 在顶栏切换了项目：会话列表跟着按它筛选
+// 在顶栏切换了项目：会话列表跟着按它筛选。
+// 也包括“当前项目”被自动清掉的情况（工作台发现它已经不在项目列表里，见 useWorkspace.js）
 watch(currentProjectId, (id) => {
   if (id === listState.value.projectId) return
+  const previous = listState.value.projectId
   listState.value = { ...listState.value, projectId: id, q: '' }
   showWatchOnly.value = false
+  if (!id && previous && projectsState.value.loaded && !projects.value.some(p => p.id === previous)) {
+    showActionError('原来选中的项目已经不存在，已改为显示全部对话')
+  }
   fetchConvs()
 })
 
@@ -479,21 +539,15 @@ const closeMore = () => { moreOpen.value = false }
 async function updateMeta(id, patch) {
   modelMenuOpen.value = false
   moreOpen.value = false
-  try {
-    const r = await fetch(`${API}/api/conversations/${id}/meta`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch)
-    })
-    const d = await r.json()
-    if (d.success && d.data) {
-      patchConv(id, d.data)
-      if ('archived' in patch) await fetchConvs()    // 归档 / 取消归档后会话要从一个列表移到另一个列表
-      if ('modelProfileId' in patch) fetchModelInfo()
-      return true
-    } else if (d.error) {
-      showActionError(d.error)
-    }
-  } catch {}
+  // 没有成功时说明原因（原来只有控制台给出 error 时才提示；网络不通、服务器异常时点击没有任何反应）
+  const res = await request(`${API}/api/conversations/${id}/meta`, { method: 'PATCH', body: patch })
+  if (res.ok && res.data) {
+    patchConv(id, res.data)
+    if ('archived' in patch) await fetchConvs()    // 归档 / 取消归档后会话要从一个列表移到另一个列表
+    if ('modelProfileId' in patch) fetchModelInfo()
+    return true
+  }
+  showActionError(`操作没有成功：${res.ok ? '控制台没有返回更新后的对话' : res.error}`)
   return false
 }
 
@@ -524,29 +578,39 @@ const modelInfo = ref(null)
 const modelProfiles = ref([])
 const modelMenuOpen = ref(false)
 const modelMenuRef = ref(null)
+// 没有读到模型配置时的原因：读不到不等于“没有配置”，界面上要如实说明
+const modelInfoError = ref(null)          // 当前会话生效的配置没有读到
+const modelProfilesError = ref(null)      // 配置清单没有读到
+const modelError = computed(() => modelInfoError.value || modelProfilesError.value)
 
 async function fetchModelInfo() {
   const id = activeId.value
+  modelInfoError.value = null
   if (!id) { modelInfo.value = null; return }
-  try {
-    const r = await fetch(`${API}/api/model-profiles/runtime?conversationId=${encodeURIComponent(id)}`)
-    const d = await r.json()
-    if (d.success && activeId.value === id) modelInfo.value = d.data
-  } catch {}
+  const res = await request(`${API}/api/model-profiles/runtime?conversationId=${encodeURIComponent(id)}`)
+  // 应答回来时已经切换到别的对话：不覆盖
+  if (activeId.value !== id) return
+  if (!res.ok || !res.raw || res.raw.success !== true) { modelInfo.value = null; modelInfoError.value = res.ok ? { kind: 'parse', label: '数据解析异常', error: '控制台返回的内容格式不正确' } : res; return }
+  modelInfo.value = res.data
 }
 async function fetchModelProfiles() {
-  try {
-    const r = await fetch(`${API}/api/model-profiles`)
-    const d = await r.json()
-    if (d.success) modelProfiles.value = d.data || []
-  } catch {}
+  const res = await request(`${API}/api/model-profiles`)
+  if (!res.ok || !Array.isArray(res.data)) {
+    modelProfilesError.value = res.ok ? { kind: 'parse', label: '数据解析异常', error: '控制台返回的清单格式不正确' } : res
+    return
+  }
+  modelProfiles.value = res.data
+  modelProfilesError.value = null
 }
+const retryModel = () => { fetchModelProfiles(); if (activeId.value) fetchModelInfo() }
 const modelLabel = computed(() => {
+  if (modelInfoError.value) return '模型配置没有读到'
   const effective = modelInfo.value?.effective
   return effective ? `${effective.name} · ${effective.model}` : 'CLI 全局配置'
 })
 // 右侧上下文里对模型配置的说明
 const modelNote = computed(() => {
+  if (modelInfoError.value) return `模型配置没有读到：${modelInfoError.value.error}`
   const info = modelInfo.value
   if (!info || !info.effective) return '没有模型配置，任务沿用 Claude CLI 自己的全局配置'
   if (info.selected && info.effective.id !== info.selected.id) return `这个会话选定的配置「${info.selected.name}」已停用，新任务将使用「${info.effective.name}」`
@@ -585,14 +649,22 @@ const contextStatus = computed(() => {
   return currentQueuedMessageIds.value.length ? 'queued' : 'idle'
 })
 
+// 当前对话的内容没有读到的原因（界面上说明原因并提供重试，不显示成一条空对话）
+const messagesError = ref(null)
 async function fetchMessages(id) {
-  if (!id) { messages.value = []; return }
-  try {
-    const r = await fetch(`${API}/api/conversations/${id}/messages`)
-    const d = await r.json()
-    if (d.success) messages.value = d.data
-  } catch {}
+  if (!id) { messages.value = []; messagesError.value = null; return }
+  const res = await request(`${API}/api/conversations/${id}/messages`)
+  // 应答回来时已经切换到别的对话：不覆盖
+  if (activeId.value !== id) return
+  if (!res.ok || !Array.isArray(res.data)) {
+    if (!res.ok) messagesError.value = res
+    else messagesError.value = { kind: 'parse', label: '数据解析异常', error: '控制台返回的消息格式不正确' }
+    return
+  }
+  messages.value = res.data
+  messagesError.value = null
 }
+const retryMessages = () => { if (activeId.value) fetchMessages(activeId.value) }
 
 function onSelect(id) {
   activeId.value = id
@@ -604,36 +676,44 @@ function onSelect(id) {
   unreadSet.value = s
 }
 
+const creating = ref(false)
 async function createConv() {
-  const r = await fetch(`${API}/api/conversations`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: '新对话', appProjectId: currentProjectId.value || undefined })
-  })
-  const d = await r.json()
-  if (d.success) {
-    indexRow(d.data)
+  if (creating.value) return
+  creating.value = true
+  try {
+    // 新对话归到当前项目下。项目以“项目列表里确实存在的当前项目”为准：浏览器里记住的旧项目 ID 不带进请求
+    // （项目已被删除时带着它，控制台会以“项目不存在”拒绝，原来这里没有任何提示，看起来就像按钮没反应）
+    const res = await request(`${API}/api/conversations`, {
+      method: 'POST', body: { title: '新对话', appProjectId: currentProject.value ? currentProjectId.value : undefined }
+    })
+    if (!res.ok || !res.data || !res.data.id) {
+      showActionError(`新建对话没有成功：${res.ok ? '控制台没有返回新对话' : res.error}`)
+      return
+    }
+    indexRow(res.data)
     await fetchConvs()
-    activeId.value = d.data.id
-    localStorage.setItem('activeConvId', d.data.id)
+    activeId.value = res.data.id
+    localStorage.setItem('activeConvId', res.data.id)
     showSidebar.value = false
+  } finally {
+    creating.value = false
   }
 }
 
 async function deleteConv(id) {
   if (!confirm('删除此对话？对话记录和任务记录会一并删除，无法恢复。')) return
-  await fetch(`${API}/api/conversations/${id}`, { method: 'DELETE' })
+  const res = await request(`${API}/api/conversations/${id}`, { method: 'DELETE' })
+  // 没有删掉时对话留在列表里，并说明原因
+  if (!res.ok) { showActionError(`删除对话没有成功：${res.error}`); return }
   if (activeId.value === id) { activeId.value = null; messages.value = []; localStorage.removeItem('activeConvId') }
   fetchConvs()
 }
 
 async function renameConv(id, title) {
-  try {
-    await fetch(`${API}/api/conversations/${id}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title })
-    })
-    patchConv(id, { title })
-  } catch {}
+  const res = await request(`${API}/api/conversations/${id}`, { method: 'PATCH', body: { title } })
+  // 没有成功时界面上的名字不改，并说明原因（原来控制台拒绝时界面上的名字照改，刷新后又变回去；网络不通时没有任何反应）
+  if (res.ok) patchConv(id, { title })
+  else showActionError(`重命名没有成功：${res.error}`)
 }
 
 async function sendMessage(payload) {
@@ -648,15 +728,18 @@ async function sendMessage(payload) {
   if (files && files.length > 0) {
     const formData = new FormData()
     for (const f of files) formData.append('files', f)
-    try {
-      const uploadRes = await fetch(`${API}/api/conversations/${activeId.value}/upload`, {
-        method: 'POST', body: formData
-      })
-      const uploadData = await uploadRes.json()
-      if (uploadData.success) uploadedAttachments = uploadData.data
-    } catch (e) {
-      console.error('File upload failed:', e)
+    // 附件没有传上去就不发这条消息：原来会不带附件照发，看上去像模型已经拿到了文件
+    // 附件最大 50MB，网络慢时上传时间不设上限（与原来的行为一致）
+    const upload = await request(`${API}/api/conversations/${activeId.value}/upload`, { method: 'POST', body: formData, timeoutMs: 0 })
+    if (!upload.ok || !Array.isArray(upload.data)) {
+      messages.value.push(
+        { id: 'tmp-' + Date.now(), conversation_id: activeId.value, role: 'user', content: content?.trim() || '', created_at: new Date().toISOString() },
+        { id: 'err-' + Date.now(), role: 'system', created_at: new Date().toISOString(),
+          content: `附件没有上传成功，这条消息没有发送：${upload.ok ? '控制台没有返回附件信息' : upload.error}` }
+      )
+      return
     }
+    uploadedAttachments = upload.data
   }
 
   // 本地乐观消息（包含 @ 提及信息）
@@ -704,6 +787,9 @@ async function sendMessage(payload) {
     }
   } catch (e) {
     console.error('Send failed:', e)
+    // 请求没有等到应答（网络中断）：说明一声，不然刚输入的内容看上去像已经发出去了
+    messages.value.push({ id: 'err-' + Date.now(), role: 'system', created_at: new Date().toISOString(),
+      content: '消息可能没有发送出去：网络连接中断。请刷新对话确认，没有的话重新发送' })
   }
 }
 
@@ -733,15 +819,12 @@ function cancelParallel() {
 
 async function cancelTask() {
   if (!activeId.value) return
-  try {
-    const r = await fetch(`${API}/api/conversations/${activeId.value}/cancel`, { method: 'POST' })
-    const d = await r.json().catch(() => ({}))
-    // 模型已经执行完、任务正在收尾（重启应用、提交版本）时不会立刻停下：告诉用户当前这一步做完才会停。
-    // 应答回来时任务如果已经停下（界面上已不在处理中），就不再显示提示
-    cancelNote.value = d.finishing && isProcessing.value ? { id: activeId.value, text: FINISHING_NOTE } : { id: '', text: '' }
-  } catch (e) {
-    console.error('Cancel failed:', e)
-  }
+  const res = await request(`${API}/api/conversations/${activeId.value}/cancel`, { method: 'POST' })
+  // 没有成功时说明原因（原来只在浏览器控制台里记一笔）
+  if (!res.ok) { showActionError(`中断任务没有成功：${res.error}`); return }
+  // 模型已经执行完、任务正在收尾（重启应用、提交版本）时不会立刻停下：告诉用户当前这一步做完才会停。
+  // 应答回来时任务如果已经停下（界面上已不在处理中），就不再显示提示
+  cancelNote.value = res.raw && res.raw.finishing && isProcessing.value ? { id: activeId.value, text: FINISHING_NOTE } : { id: '', text: '' }
 }
 
 function connectWs() {
@@ -767,7 +850,7 @@ function connectWs() {
       if (hasConnected) {
         // 断线重连：断线期间到达的消息和任务结果不会补发，重新拉取当前会话
         fetchConvs()
-        if (activeId.value) fetchMessages(activeId.value)
+        if (activeId.value) { fetchMessages(activeId.value); fetchModelInfo() }
       }
       hasConnected = true
       return
@@ -968,8 +1051,14 @@ watch(isProcessing, (val) => {
   if (val) startTodoPoll()
   else stopTodoPoll()
 })
-onMounted(() => {
+// 与控制台恢复通信（断网恢复，或连续几轮没读到之后重新读到）：补拉列表、当前对话的内容和模型配置
+function onReconnected() {
   fetchConvs()
+  if (activeId.value) { fetchMessages(activeId.value); fetchModelInfo() }
+}
+
+onMounted(() => {
+  if (!reconcileProjectFilter()) fetchConvs()
   fetchPages()
   fetchSkills()
   fetchUiStyles()
@@ -977,6 +1066,7 @@ onMounted(() => {
   connectWs()
   window.addEventListener('switch-conversation', onSwitchConversation)
   window.addEventListener('filter-conversations', onFilterConversations)
+  window.addEventListener(RECONNECTED, onReconnected)
   document.addEventListener('click', onDocClick)
 })
 onUnmounted(() => {
@@ -986,6 +1076,7 @@ onUnmounted(() => {
   setContextTitle('')
   window.removeEventListener('switch-conversation', onSwitchConversation)
   window.removeEventListener('filter-conversations', onFilterConversations)
+  window.removeEventListener(RECONNECTED, onReconnected)
   window.removeEventListener('resize', onResize)
   document.removeEventListener('click', onDocClick)
   clearTimeout(actionErrorTimer)

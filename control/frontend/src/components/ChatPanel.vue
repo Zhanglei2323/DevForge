@@ -245,15 +245,24 @@
         ></textarea>
 
         <!-- @ 引用的候选 -->
-        <div v-if="showMention && filteredMentionItems.length" class="mention-popover">
-          <div v-for="(item, i) in filteredMentionItems" :key="item._type + '-' + (item.id || item.name)"
-            class="mention-item" :class="{ 'is-active': i === mentionIndex }" @mousedown.prevent="selectMentionItem(item)">
-            <i class="text-base shrink-0" :class="[item._type === 'skill' ? 'ph ph-lightning text-warn' : 'ph ph-browser text-accent']"></i>
-            <div class="min-w-0 flex-1">
-              <div class="text-[13px] font-medium truncate">{{ item._type === 'skill' ? item.name : item.title }}</div>
-              <div class="text-xs text-fg-3 truncate">{{ item._type === 'skill' ? item.description : item.route_path }}</div>
+        <div v-if="showMention && (filteredMentionItems.length || mentionErrorText)" class="mention-popover">
+          <template v-if="filteredMentionItems.length">
+            <div v-for="(item, i) in filteredMentionItems" :key="item._type + '-' + (item.id || item.name)"
+              class="mention-item" :class="{ 'is-active': i === mentionIndex }" @mousedown.prevent="selectMentionItem(item)">
+              <i class="text-base shrink-0" :class="[item._type === 'skill' ? 'ph ph-lightning text-warn' : 'ph ph-browser text-accent']"></i>
+              <div class="min-w-0 flex-1">
+                <div class="text-[13px] font-medium truncate">{{ item._type === 'skill' ? item.name : item.title }}</div>
+                <div class="text-xs text-fg-3 truncate">{{ item._type === 'skill' ? item.description : item.route_path }}</div>
+              </div>
+              <span class="chip">{{ item._type === 'skill' ? 'Skill' : '页面' }}</span>
             </div>
-            <span class="chip">{{ item._type === 'skill' ? 'Skill' : '页面' }}</span>
+          </template>
+          <!-- 页面与 Skills 没有读到：说明原因并提供重试，不悄悄略过（原来没有候选时面板不出现，看起来像“没有可引用的页面”） -->
+          <div v-else class="empty py-6 px-4" data-testid="mention-load-error">
+            <i class="ph ph-warning-circle"></i>
+            <p class="empty-title">页面与 Skills 没有读到</p>
+            <p data-testid="mention-error-reason">{{ mentionErrorText }}</p>
+            <button type="button" class="btn btn-sm mt-3" @mousedown.prevent="emit('retry-mention')" data-testid="mention-retry">重试</button>
           </div>
         </div>
 
@@ -262,7 +271,14 @@
           <div class="flex items-center justify-between h-10 px-3 border-b border-line">
             <span class="text-[13px] font-semibold text-fg">UI 风格<span class="ml-2 text-xs font-normal text-fg-3 tabular-nums">{{ filteredStyles.length }}</span></span>
           </div>
-          <div v-if="!filteredStyles.length" class="empty py-8"><i class="ph ph-palette"></i><p>暂无匹配的 UI 风格</p><p>粘贴截图并输入「保存为风格：名称」来创建</p></div>
+          <!-- UI 风格没有读到：说明原因并提供重试；确实没有时才显示“暂无匹配的 UI 风格” -->
+          <div v-if="!filteredStyles.length && uiStylesErrorText" class="empty py-8 px-4" data-testid="ui-styles-error">
+            <i class="ph ph-warning-circle"></i>
+            <p class="empty-title">UI 风格没有读到</p>
+            <p data-testid="ui-styles-error-reason">{{ uiStylesErrorText }}</p>
+            <button type="button" class="btn btn-sm mt-3" @mousedown.prevent="emit('retry-ui-styles')" data-testid="ui-styles-retry">重试</button>
+          </div>
+          <div v-else-if="!filteredStyles.length" class="empty py-8"><i class="ph ph-palette"></i><p>暂无匹配的 UI 风格</p><p>粘贴截图并输入「保存为风格：名称」来创建</p></div>
           <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-2 p-2 max-h-[320px] overflow-y-auto">
             <button type="button" v-for="style in filteredStyles" :key="style.folder" class="style-card" :title="style.description || style.name" @click="selectStyle(style)">
               <div class="style-thumb"><iframe :src="'/api/ui-styles/' + encodeURIComponent(style.folder) + '/preview'" class="w-[200%] h-[200%] origin-top-left scale-50 border-0 pointer-events-none" sandbox="allow-same-origin" tabindex="-1" loading="lazy"></iframe></div>
@@ -336,6 +352,7 @@ import BrandMark from './brand/BrandMark.vue'
 import { BRAND_ACCENT, LOGO_VIEWBOX, LOGO_PATH } from '../brand/logo'
 import { renderMd } from '../utils/markdown'
 import { clock } from '../utils/datetime'
+import { reasonOf } from '../utils/api'
 
 const AI_AVATAR_LOGO = Math.round(26 * 0.62)     // 与 BrandMark 里的算法相同
 
@@ -417,6 +434,9 @@ const props = defineProps({
   pages: { type: Array, default: () => [] },
   skills: { type: Array, default: () => [] },
   uiStyles: { type: Array, default: () => [] },
+  // 上面两个候选列表没有读到的原因（utils/api.js 的失败结果；为空表示读到了）
+  mentionError: { type: Object, default: null },
+  uiStylesError: { type: Object, default: null },
   queuedMessageIds: { type: Array, default: () => [] },
   flowState: { type: Object, default: null },
   // 布局：会话列表是否已收起、右侧上下文是否展开
@@ -425,7 +445,7 @@ const props = defineProps({
   // 用户消息旁显示的名字（控制台的登录账号）
   userLabel: { type: String, default: '我' }
 })
-const emit = defineEmits(['send', 'toggle-sidebar', 'toggle-context', 'cancel', 'toggle-watch-msg', 'remove-queued'])
+const emit = defineEmits(['send', 'toggle-sidebar', 'toggle-context', 'cancel', 'toggle-watch-msg', 'remove-queued', 'retry-mention', 'retry-ui-styles'])
 
 const text = ref('')
 const msgsRef = ref(null)
@@ -510,6 +530,9 @@ async function toggleRawOutput(msgId, message) {
 const selectedApps = ref([])
 const selectedSkills = ref([])
 const showMention = ref(false)
+// 候选面板里显示的原因文字（“类别：原因”）
+const mentionErrorText = computed(() => reasonOf(props.mentionError))
+const uiStylesErrorText = computed(() => reasonOf(props.uiStylesError))
 const mentionQuery = ref('')
 const mentionIndex = ref(0)
 const mentionStartPos = ref(-1)

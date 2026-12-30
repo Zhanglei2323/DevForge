@@ -16,13 +16,54 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black" />
   <meta name="apple-mobile-web-app-title" content="DevForge" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <script src="https://unpkg.com/@phosphor-icons/web"></script>
+  <!-- 字体（Inter）与图标（Phosphor）随构建产物一起提供（src/assets/vendor），页面不再依赖外部 CDN（TASK-11） -->
 </head>
 <body class="bg-bg text-fg">
   <div id="app"></div>
+  <script>
+    // 浏览器支持检查（TASK-11）。这段必须是旧浏览器也能执行的写法：只用 var 与 function，不用它要检查的那些功能。
+    // 构建产物实际用到的最低要求：Chrome / Edge 99、Firefox 97、Safari 15.4。
+    //   脚本：Markdown 渲染用到 Array.prototype.at（Chrome 92 / Firefox 90 / Safari 15.4 才有）；
+    //   样式：界面样式写在 @layer 里，不认识它的浏览器会整页没有样式（Chrome 99 / Firefox 97 / Safari 15.4 起支持）。
+    // 不满足时在 #app 里显示说明并记下标志，应用脚本看到标志就不启动（在太旧的浏览器里它可能启动到一半才出错，
+    // 表现为空白页、没有样式或部分功能没反应）。选择“仍然继续使用”后不再拦截。
+    (function () {
+      var missing = [];
+      function need(name, ok) { try { if (!ok) { missing.push(name); } } catch (e) { missing.push(name); } }
+      need('Promise', typeof Promise === 'function');
+      need('Map', typeof Map === 'function' && typeof Set === 'function');
+      need('fetch', typeof fetch === 'function');
+      need('WebSocket', typeof WebSocket === 'function');
+      need('URLSearchParams', typeof URLSearchParams === 'function');
+      need('Array.prototype.at', !!(Array.prototype && typeof Array.prototype.at === 'function'));
+      need('String.prototype.replaceAll', !!(String.prototype && typeof String.prototype.replaceAll === 'function'));
+      need('WeakRef', typeof WeakRef === 'function');
+      need('Intl.DateTimeFormat', typeof Intl === 'object' && !!Intl && typeof Intl.DateTimeFormat === 'function');
+      need('CSS @layer', typeof window.CSSLayerBlockRule === 'function');
+      if (!missing.length) { return; }
+      try { if (window.localStorage && window.localStorage.getItem('devforge.allowOldBrowser') === '1') { return; } } catch (e) {}
+      window.__devforgeUnsupported = missing;
+      var app = document.getElementById('app');
+      if (!app) { return; }
+      app.innerHTML = '<div data-testid="unsupported-browser" style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px 16px 64px;box-sizing:border-box;background:#101213;color:#E9EBEC;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',\'PingFang SC\',\'Hiragino Sans GB\',\'Microsoft YaHei\',\'Noto Sans SC\',\'Helvetica Neue\',Arial,sans-serif;font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;">' +
+        '<div style="width:100%;max-width:480px;text-align:center;">' +
+          '<div style="font-size:22px;font-weight:700;letter-spacing:-0.01em;">DevForge</div>' +
+          '<h1 style="margin:28px 0 0;font-size:22px;line-height:30px;font-weight:700;color:#E9EBEC;">当前浏览器版本过低，暂时无法使用</h1>' +
+          '<p style="margin:12px 0 0;font-size:14px;line-height:22px;color:#9DA3AD;">请换用较新版本的浏览器打开：<br>Chrome / Edge 99 及以上、Firefox 97 及以上、<br>Safari 15.4 及以上（iOS 15.4 及以上）。</p>' +
+          '<p style="margin:14px 0 0;font-size:13px;line-height:20px;color:#9DA3AD;">控制台和里面的数据不受影响。' +
+            '<a href="#" id="devforge-unsupported-continue" style="color:#FEAD59;text-decoration:underline;">仍然继续使用</a>（部分内容可能显示不正常）</p>' +
+        '</div>' +
+      '</div>';
+      var link = document.getElementById('devforge-unsupported-continue');
+      if (link) {
+        link.onclick = function () {
+          try { window.localStorage.setItem('devforge.allowOldBrowser', '1'); } catch (e) {}
+          window.location.reload();
+          return false;
+        };
+      }
+    })();
+  </script>
   <script type="module" src="/src/main.js"></script>
   <script>
     if ('serviceWorker' in navigator) {

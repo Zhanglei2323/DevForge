@@ -52,8 +52,20 @@
     <!-- 日志内容 -->
     <div v-if="!showTerminal" ref="logContainer" class="flex-1 overflow-y-auto overflow-x-hidden px-3 py-2 font-mono text-xs leading-5 select-text" data-testid="log-view" @scroll.passive="onScroll">
       <div v-if="!currentLines.length" class="empty h-full">
-        <i class="ph ph-scroll"></i>
-        <p>暂无日志</p>
+        <!-- 没有读到日志（网络异常、服务器异常…）：说明原因并可重试，不显示成“暂无日志”（TASK-11） -->
+        <template v-if="currentLoad === 'error'">
+          <i class="ph ph-plug"></i>
+          <p data-testid="log-load-error">日志没有读到：{{ reasonOf(currentError) }}</p>
+          <button type="button" class="btn btn-sm mt-3" @click="$emit('retry')">重试</button>
+        </template>
+        <template v-else-if="currentLoad === 'loading'">
+          <i class="ph ph-circle-notch animate-spin"></i>
+          <p>读取中…</p>
+        </template>
+        <template v-else>
+          <i class="ph ph-scroll"></i>
+          <p>暂无日志</p>
+        </template>
       </div>
       <div v-for="(line, i) in currentLines" :key="currentBase + i" class="whitespace-pre-wrap break-all" :class="lineClass(line)">{{ line }}</div>
     </div>
@@ -80,6 +92,7 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import TerminalPanel from './TerminalPanel.vue'
+import { reasonOf } from '../utils/api'
 
 const props = defineProps({
   appLines: { type: Array, default: () => [] },
@@ -89,10 +102,13 @@ const props = defineProps({
   appBase: { type: Number, default: 0 },
   controlBase: { type: Number, default: 0 },
   shellBase: { type: Number, default: 0 },
-  activeTab: { type: String, default: 'app' }
+  activeTab: { type: String, default: 'app' },
+  // 应用、控制台日志最近一次读取的结果与没有读到的原因（见 composables/useLogs.js）
+  loadState: { type: Object, default: () => ({}) },
+  loadError: { type: Object, default: () => ({}) }
 })
 
-const emit = defineEmits(['close', 'clear', 'update:activeTab', 'fix-bug'])
+const emit = defineEmits(['close', 'clear', 'update:activeTab', 'fix-bug', 'retry'])
 
 const TABS = [
   { key: 'app', label: '应用' },
@@ -120,6 +136,10 @@ const currentBase = computed(() => {
   if (props.activeTab === 'shell') return props.shellBase
   return props.controlBase
 })
+
+// Shell 调试的输出只来自实时连接，没有“读取”这一步
+const currentLoad = computed(() => (props.activeTab === 'shell' ? 'ready' : props.loadState[props.activeTab] || 'ready'))
+const currentError = computed(() => props.loadError[props.activeTab] || null)
 
 function lineClass(line) {
   if (/error|Error|ERR!|FATAL/i.test(line)) return 'text-err'

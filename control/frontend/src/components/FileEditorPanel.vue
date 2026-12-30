@@ -53,6 +53,15 @@
           <i class="ph ph-circle-notch text-lg animate-spin mr-2"></i>
           <span class="text-xs">加载中...</span>
         </div>
+        <!-- 目录没有读到（网络异常、服务器异常…）：说明原因并可重试，不显示成空目录；已有内容时保留原有内容（TASK-11） -->
+        <div v-else-if="treeError" class="px-3 py-3 text-xs leading-5 border-b border-line-0" data-testid="file-tree-error" role="alert">
+          <template v-if="treeErrorPath === '/' && rootChildren.length">
+            <p class="text-warn">文件列表没有刷新</p>
+          </template>
+          <p v-else class="font-medium text-fg">{{ treeErrorPath === '/' ? '文件列表没有读到' : `「${treeErrorPath}」的内容没有读到` }}</p>
+          <p class="mt-0.5 text-fg-3 break-all">{{ reasonOf(treeError) }}</p>
+          <button type="button" class="btn btn-sm mt-2" @click="retryTree">重试</button>
+        </div>
         <DirectoryTreeNode
           v-for="childPath in rootChildren"
           :key="childPath"
@@ -106,6 +115,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import DirectoryTreeNode from './DirectoryTreeNode.vue'
+import { request, reasonOf } from '../utils/api'
 import { EditorView, basicSetup } from 'codemirror'
 import { EditorState } from '@codemirror/state'
 import { keymap } from '@codemirror/view'
@@ -122,6 +132,9 @@ const API = ''
 const treeNodes = reactive(new Map())
 const rootChildren = ref([])
 const treeLoading = ref(false)
+// 最近一次没有读到的目录及原因（见 utils/api.js）：界面上说明原因并可重试，不把没读到显示成空目录（TASK-11）
+const treeError = ref(null)
+const treeErrorPath = ref('')
 
 // ---- Editor State ----
 const editorContainer = ref(null)
@@ -207,23 +220,28 @@ function formatSize(bytes) {
 }
 
 // ---- Tree Operations ----
+/** 读取一个目录。没有读到时返回 error（见 utils/api.js），调用方据此在界面上说明，而不是当成空目录 */
 async function fetchDir(dirPath) {
-  try {
-    const r = await fetch(`${API}/api/app/files?path=${encodeURIComponent(dirPath)}`)
-    const d = await r.json()
-    if (!d.success) return []
-    return d.data.map(item => ({
-      ...item,
-      path: (dirPath === '/' ? '/' : dirPath + '/') + item.name,
-    }))
-  } catch {
-    return []
-  }
+  const res = await request(`${API}/api/app/files?path=${encodeURIComponent(dirPath)}`)
+  if (!res.ok) return { items: [], error: res }
+  const items = Array.isArray(res.data) ? res.data : []
+  return { items: items.map(item => ({
+    ...item,
+    path: (dirPath === '/' ? '/' : dirPath + '/') + item.name,
+  })), error: null }
 }
 
 async function loadRoot() {
   treeLoading.value = true
-  const items = await fetchDir('/')
+  const { items, error } = await fetchDir('/')
+  treeLoading.value = false
+  if (error) {
+    // 已经有内容时保留原有内容，只在上面说明这次没有刷新
+    treeError.value = error
+    treeErrorPath.value = '/'
+    return
+  }
+  treeError.value = null
   const children = []
   for (const item of items) {
     treeNodes.set(item.path, {
@@ -236,7 +254,12 @@ async function loadRoot() {
     children.push(item.path)
   }
   rootChildren.value = children
-  treeLoading.value = false
+}
+
+// 提示条上的“重试”：重新读取没有读到的那个目录
+function retryTree() {
+  if (treeErrorPath.value === '/') loadRoot()
+  else if (treeErrorPath.value) onToggleDir(treeErrorPath.value)
 }
 
 async function onToggleDir(path) {
@@ -245,7 +268,15 @@ async function onToggleDir(path) {
 
   if (!node.loaded) {
     node.loading = true
-    const items = await fetchDir(path)
+    const { items, error } = await fetchDir(path)
+    node.loading = false
+    if (error) {
+      // 没有读到：不展开、不记为“已加载”（否则这个文件夹看起来像是空的），原因显示在文件列表上方
+      treeError.value = error
+      treeErrorPath.value = path
+      return
+    }
+    treeError.value = null
     const children = []
     for (const item of items) {
       treeNodes.set(item.path, {

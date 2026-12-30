@@ -39,13 +39,25 @@ const { JSDOM, VirtualConsole } = createRequire(process.env.SS_TEST_DEPS || '/te
  *   opts.authenticated  初始是否已登录
  *   opts.loginStatus    登录接口返回的状态码
  *   opts.messages       对话消息接口返回的消息列表（默认是一问一答的示例）
- *   opts.reply(ctx)     自定义应答：ctx = { path, method, body, state }，返回 { status, body } 表示接管这个请求，
+ *   opts.reply(ctx)     自定义应答：ctx = { path, query, method, body, state }，返回 { status, body } 表示接管这个请求，
+ *                       返回 { netfail: true } 表示请求没有发出去或没等到应答（网络异常），
  *                       返回其他值则走默认应答。state.authenticated 是当前的登录状态。
  *   opts.viewport       窗口大小 { width, height }（TASK-06：界面按窗口宽度决定显示哪些区域；jsdom 默认 1024×768）
  *   opts.storage        启动前写进 localStorage 的键值
  *   opts.matchMedia     window.matchMedia 的替身：(query) => 是否命中。jsdom 没有 matchMedia，也不套用样式表里的媒体查询，
  *                       这里只用来让界面走上窄屏（或宽屏）的那条逻辑
+ *   opts.url            页面地址（默认 http://localhost/），用来带上 ?project= 这样的查询参数（TASK-11）
+ *   opts.windowInit(w, dom)  启动前对窗口做改动（例如删掉某个浏览器能力，模拟旧浏览器）（TASK-11）
+ *
+ * TASK-11：pg.calls 里每一项都带 query（查询参数原样）和 cache（fetch 的 cache 选项），用来核对界面发出的请求。
  */
+// 页面脚本里没有被接住的 Promise 拒绝（修复前的构建里就有，例如删除应用的请求没有发出去）会一路冒到这个测试进程，
+// 默认会让进程直接退出、后面的检查都跑不到。这里把它记到最近打开的那个页面的“控制台输出”里，测试继续跑（TASK-11）。
+let lastPage = null;
+process.on('unhandledRejection', (e) => {
+  if (lastPage) lastPage.problems.push('未处理的 Promise 拒绝：' + String((e && e.message) || e).slice(0, 200));
+});
+
 export async function launch(opts = {}) {
   const json = (body, status = 200) => ({ status, body: JSON.stringify(body) });
   const state = { authenticated: !!opts.authenticated };   // 登录成功后记住状态，之后的接口不再返回 401
@@ -78,15 +90,16 @@ export async function launch(opts = {}) {
   // 错误对象带上堆栈里的第一处位置，失败时好定位（构建产物里的位置对应打包后的文件）
   vc.on('error', (...a) => problems.push('console.error: ' + a.map(x => (x && x.message) || String(x)).join(' ').slice(0, 240)
     + (a.find(x => x && x.stack) ? ' @ ' + String(a.find(x => x && x.stack).stack).split('\n').slice(1, 3).join(' | ').slice(0, 260) : '')));
-  const dom = new JSDOM(readFileSync(DIST + '/index.html', 'utf8'), { url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
+  const dom = new JSDOM(readFileSync(DIST + '/index.html', 'utf8'), { url: opts.url || 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
 
   const calls = [];
   w.fetch = (url, init) => {
-    const path = String(url).split('?')[0];
-    calls.push({ url: path, method: (init && init.method) || 'GET', body: init && init.body });
-    const ctx = { path, method: (init && init.method) || 'GET', body: init && init.body, state };
+    const [path, query] = String(url).split('?');
+    calls.push({ url: path, query: query || '', method: (init && init.method) || 'GET', body: init && init.body, cache: init && init.cache });
+    const ctx = { path, query: query || '', method: (init && init.method) || 'GET', body: init && init.body, state };
     const own = opts.reply ? opts.reply(ctx) : undefined;
+    if (own && own.netfail) return Promise.reject(new TypeError('Failed to fetch'));
     const r = own && own.status ? own : answer(ctx);
     return Promise.resolve(new Response(r.body, { status: r.status, headers: { 'Content-Type': 'application/json' } }));
   };
@@ -98,6 +111,7 @@ export async function launch(opts = {}) {
   };
   w.localStorage.setItem('activeConvId', CONV);
   for (const [k, v] of Object.entries(opts.storage || {})) w.localStorage.setItem(k, v);
+  if (opts.windowInit) opts.windowInit(w, dom);
   if (opts.viewport) {
     Object.defineProperty(w, 'innerWidth', { value: opts.viewport.width, configurable: true, writable: true });
     Object.defineProperty(w, 'innerHeight', { value: opts.viewport.height, configurable: true, writable: true });
@@ -122,7 +136,9 @@ export async function launch(opts = {}) {
   await mod.link(() => { throw new Error('入口存在静态导入，本脚本没有处理'); });
   await mod.evaluate();
   await sleep(500);
-  return { w, calls, sockets, problems, entry, state, close: () => w.close() };
+  const page = { w, calls, sockets, problems, entry, state, close: () => w.close() };
+  lastPage = page;
+  return page;
 }
 
 /** 列出一段 DOM 里能在浏览器中执行脚本的地方 */

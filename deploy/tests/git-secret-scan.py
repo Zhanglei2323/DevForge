@@ -201,6 +201,14 @@ REVIEWED = {
     'e09dec73557e9705': 'TASK-05 测试脚本内置的假密钥 / 掩码值 / 固定测试口令（lab-internal-token、sk-lab-…、ktv-2026 这类） — 测试工具内置，非密钥 — 已复核',
     '0184194ba81c10d5': 'TASK-05 测试脚本内置的假密钥 / 掩码值 / 固定测试口令（lab-internal-token、sk-lab-…、ktv-2026 这类） — 测试工具内置，非密钥 — 已复核',
     'b5e946caa4279f1c': 'TASK-05 测试脚本内置的假密钥 / 掩码值 / 固定测试口令（lab-internal-token、sk-lab-…、ktv-2026 这类） — 测试工具内置，非密钥 — 已复核',
+    '3b20eaace0acbe47': 'fetch 选项（credentials: same-origin），非密钥 — 已复核（TASK-12）',
+    '8a4659be9b38c577': 'TASK-11 测试脚本内置的伪造样例（should-not-pass），非密钥 — 已复核（TASK-12）',
+    '039b870f29f203d0': 'TASK-08 单元测试里的固定测试口令（unit-password-not-real），非密钥 — 已复核（TASK-12）',
+    'ca951b36e61a4f93': 'TASK-11 测试脚本内置的伪造样例（token-abc123），非密钥 — 已复核（TASK-12）',
+    '3f390f3f65deb610': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
+    '6e43d9566fe17e5b': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
+    '8f79eb443efa4e98': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
+    '7694cc1b30ff1b6c': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
 }
 
 

@@ -104,7 +104,10 @@ export function authMiddleware(req, res, next) {
   // /api/shell/config 只返回访问地址，桌面端与移动端壳的登录页在登录前就要读取它，保持公开。
   // /api/app-access/* 是应用容器用的内部接口（TASK-05 页面访问密码）：不要求控制台登录，但必须带内部令牌 ——
   // 令牌校验在 routes/page-access.routes.js 里做，没有令牌或令牌不对一律 401
-  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config' || req.path.startsWith('/api/app-access/')) {
+  // /api/pages/active（应用入口首页的应用列表，TASK-11-CLOSE）：除了控制台登录，还认公网入口发给应用主机名的授权
+  // （modules/dev-access.js 的 devforge_access）。登录校验在这里做不了，所以这个路径不在这里拦 ——
+  // 凭据校验在 routes/pages.routes.js 的对应接口里做，没有凭据或凭据不对一律 401。只放开这一个路径，带斜杠、别的大小写都不放开
+  if (req.path.startsWith('/api/auth/') || req.path === '/api/health' || req.path === '/api/heartbeat' || req.path === '/api/shell/config' || req.path === '/api/pages/active' || req.path.startsWith('/api/app-access/')) {
     return next();
   }
 
