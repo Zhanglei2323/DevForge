@@ -60,14 +60,22 @@ def load_env(path):
 
 # ----------------------------------------------------------------------------- HTTP
 class Resp:
-    def __init__(self, status, headers, body):
+    def __init__(self, status, headers, body, set_cookies=()):
         self.status, self.headers, self.body = status, headers, body
+        self.set_cookies = list(set_cookies)     # 全部 Set-Cookie 响应头，一条一个（headers 里同名的只留最后一个）
 
     def json(self):
         return json.loads(self.body.decode('utf-8'))
 
     def header(self, name, default=''):
         return self.headers.get(name.lower(), default)
+
+    def cookie_header(self, name):
+        """名字叫 name 的那一条 Set-Cookie（没有就返回空串）。一个响应里可以有多条 Set-Cookie，各有各的名字"""
+        for v in self.set_cookies:
+            if v.split('=', 1)[0].strip() == name:
+                return v
+        return ''
 
 
 class Client:
@@ -114,7 +122,7 @@ class Client:
                     self.cookies.pop(name, None)
                 else:
                     self.cookies[name] = morsel.value
-        return Resp(status, hdrs, data)
+        return Resp(status, hdrs, data, [v for k, v in set_cookies if k.lower() == 'set-cookie'])
 
     def get(self, path, **kw):
         return self.request('GET', path, **kw)

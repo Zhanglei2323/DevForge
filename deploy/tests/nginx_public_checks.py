@@ -501,7 +501,9 @@ def main():
             token = urllib.parse.parse_qs(u.query).get('devforge_token', [''])[0]
             steps.append(('③令牌不出现在控制台地址里、不带控制台 Cookie', bool(token) and not r2.header('set-cookie'), ''))
             r3 = Client(base).get(u.path + ('?' + u.query if u.query else ''), use_cookies=False)
-            sc = r3.header('set-cookie')
+            # 应用主机名这时会发两个 Cookie：devforge_access（授权）和 devforge_console（只是控制台的公开地址，不是凭据；TASK-11-CLOSE 起）。
+            # 按名字取授权的那一个：以前按“第一条 Set-Cookie”取，取到的是后发的 devforge_console
+            sc = r3.cookie_header('devforge_access')
             lowered = sc.lower()
             cookie = sc.split(';', 1)[0] if sc else ''
             back = urllib.parse.urlsplit(r3.header('location'))
@@ -546,7 +548,7 @@ def main():
 
     out, ok = [], True
     for path, kind in (('/', 'html'), ('/todo-list?cocreate=1', 'html'), ('/@vite/client', 'javascript'), ('/src/App.vue', 'javascript'),
-                       ('/api/app/health', 'json'), ('/api/todo/tasks', 'json')):
+                       ('/api/app/health', 'json'), ('/api/page-access/status', 'json')):     # 平台自带的接口；应用模板里已经没有待办事项的示例接口
         rr = Client(dd).get(path, use_cookies=False, extra_headers={'Cookie': dev_cookie})
         ok &= rr.status == 200 and kind in rr.header('content-type')
         out.append('%s -> %s' % (path, rr.status))
@@ -604,13 +606,13 @@ def main():
     t.add('E4 /todo-list 的授权流程（与开发环境相同，Cookie 只属于生产主机名）', all(good for _, good, _ in steps) and prod_cookie and prod_cookie != dev_cookie,
           '；'.join('%s%s' % (name, '' if good else '（未通过）') for name, good, _ in steps))
     out, ok = [], True
-    for path, kind in (('/todo-list', 'html'), ('/TODO-LIST/', 'html'), ('/api/todo/tasks', 'json'), ('/API/TODO/TASKS', 'json')):
+    for path, kind in (('/todo-list', 'html'), ('/TODO-LIST/', 'html'), ('/api/app/health', 'json'), ('/API/APP/HEALTH', 'json')):
         rr = prod.get(path, use_cookies=False, extra_headers={'Cookie': prod_cookie})
         ok &= rr.status == 200 and kind in rr.header('content-type')
         out.append('%s -> %s' % (path, rr.status))
-    rr = prod.request('DELETE', '/api/todo/tasks/t08-does-not-exist', use_cookies=False, extra_headers={'Cookie': prod_cookie})
+    rr = prod.request('DELETE', '/api/app/health/t08-does-not-exist', use_cookies=False, extra_headers={'Cookie': prod_cookie})
     ok &= rr.status == 404
-    out.append('DELETE /api/todo/tasks/<不存在> -> %s' % rr.status)
+    out.append('DELETE /api/app/health/<不存在> -> %s' % rr.status)
     t.add('E5 授权后 /todo-list 页面与接口可用（不存在的条目仍是 404，没有改动数据）', ok, '；'.join(out))
     rr = prod.get('/api/todo/tasks', use_cookies=False, extra_headers={'Cookie': dev_cookie})
     rr2 = Client(dd).get('/', use_cookies=False, extra_headers={'Cookie': prod_cookie})
@@ -653,9 +655,9 @@ def main():
         c3 = Client(dc)
         login(c3)
         steps, cookie3 = dance(dd, '/todo-list', '; '.join('%s=%s' % kv for kv in c3.cookies.items()))
-        before = Client(dd).get('/api/todo/tasks', use_cookies=False, extra_headers={'Cookie': cookie3}).status
+        before = Client(dd).get('/api/app/health', use_cookies=False, extra_headers={'Cookie': cookie3}).status
         c3.post('/api/auth/logout', use_cookies=False, extra_headers={'Cookie': '; '.join('%s=%s' % kv for kv in c3.cookies.items()), 'Origin': oc, 'Sec-Fetch-Site': 'same-origin'})
-        after = Client(dd).get('/api/todo/tasks', use_cookies=False, extra_headers={'Cookie': cookie3})
+        after = Client(dd).get('/api/app/health', use_cookies=False, extra_headers={'Cookie': cookie3})
         t.add('F3 控制台退出登录后，它签发的应用授权随即失效', before == 200 and after.status == 302,
               '退出前 -> %s；退出后 -> %s %s' % (before, after.status, after.header('location')))
 
