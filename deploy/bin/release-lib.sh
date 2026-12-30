@@ -5,8 +5,10 @@
 #      . deploy/bin/release-lib.sh
 #      control_busy_reason <队列状态的 JSON> <发布状态的 JSON>   控制台里此刻有没有不能被打断的事：有就输出原因；确认空闲才输出空
 #      prod_entry_problem <应用生产入口的日志>                     候选应用容器的生产入口是不是正常启动的：正常输出空，否则输出原因
+#      recorded_commit_for_images <发布记录目录> <control 镜像引用> <app 镜像引用>
+#                                                                用 --images 发布时这组镜像是从哪个提交构建的：能确定就输出提交号，否则什么都不输出
 #
-#  两个函数只做字符串判断，不读文件、不联网。单元测试：deploy/tests/release_unit_test.sh（不需要 Docker）。
+#  前两个函数只做字符串判断，不联网；第三个只读发布记录目录里的一个文件。单元测试：deploy/tests/release_unit_test.sh（不需要 Docker）。
 #  判断“正在执行”的依据与控制台自己一致：GET /api/queue/status 的 processing / queued / pending / running，
 #  GET /api/publish/status 的 publishing（与控制台里做版本回退之前的检查是同一组接口）。
 #  读不到、或者接口返回的格式变了，一律输出“读不到…”：调用方（deploy/release.sh 的 wait_until_idle）按“不能切换”处理，宁可不放。
@@ -44,4 +46,21 @@ prod_entry_problem() {
     case "${1:-}" in *'前端构建失败'*) problem='前端构建失败，没有用这次构建出来的前端启动' ;; esac
     case "${1:-}" in *'应用后端 - 生产模式'*) ;; *) problem="${problem:+$problem；}没有以生产模式启动" ;; esac
     printf '%s' "$problem"
+}
+
+# 用 --images 发布时，这两个镜像是从哪个提交构建的。只有一种情况能确定：两个镜像引用带的是同一次发布留下的标签
+# candidate-<发布编号> 或 release-<发布编号>（control 一个、app 一个），并且那一次的发布记录里有提交号——那就沿用。
+# 其余情况（自己构建后按名字或 ID 给的镜像、两个镜像来自不同的发布、记录里没有提交号）什么都不输出，调用方在记录里写“-”
+# $1=发布记录所在的目录（deploy/.run/releases）  $2=control 镜像的引用  $3=app 镜像的引用
+recorded_commit_for_images() {
+    local run_dir=${1:-} a b id rec
+    a=${2:-}; a=${a##*:}; b=${3:-}; b=${b##*:}     # 最后一个冒号后面的部分：仓库地址里带端口时取到的也是标签；按 ID 或摘要给的不是标签
+    case "$a" in candidate-*|release-*) ;; *) return 0 ;; esac
+    [ "$a" = "$b" ] || return 0
+    id=${a#*-}
+    [ -f "$run_dir/$id/release.env" ] || return 0
+    rec=$(sed -n 's/^REL_COMMIT=//p' "$run_dir/$id/release.env" | head -n1)
+    [ -n "$rec" ] && [ "$rec" != "-" ] || return 0
+    printf '%s' "$rec"
+    return 0
 }

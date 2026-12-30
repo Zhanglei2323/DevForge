@@ -29,9 +29,13 @@
 #    R4  用已有的镜像发布成功：回滚点、发布记录、CURRENT、status 都对；发布之前创建的数据还在
 #    R5  构建模式：把 HEAD 导出到独立的目录（里面没有 .env）再构建，发布成功，记录里的提交号对得上
 #    R6  发布另一个版本的镜像，再 rollback：三个容器都回到发布之前的镜像；回滚本身也留了回滚点
-#    R7  切换之后有服务一起来就退出：自动回到回滚点，线上恢复；没有通过的镜像保留为 failed-<编号>
+#    R7  切换之后有服务一起来就退出：自动回到回滚点，线上恢复；没有通过的候选镜像保留为 failed-<编号>。两种情况：
+#        第一个服务（app-dev）一起来就退出；app-dev 已经换成新镜像、控制台起来了又退出（app-dev 也要回到回滚点）
 #    R8  回滚点被删掉后再 rollback：拒绝，不做任何改动
-#    R9  install.sh：安装目录检出的提交不包含最近一次发布的提交时拒绝重新构建；切回去之后重复安装能通过
+#    R9  install.sh 的防降级检查：安装目录检出的提交不包含最近一次发布的提交时拒绝重新构建；发布记录里没有提交号时也拒绝；
+#        加 --allow-other-commit 才按现在检出的内容重新构建；切回去之后重复安装能通过，数据还在。
+#        顺带验证 deploy/release.sh --images 的提交号：--commit <提交号> 记进发布记录；两个镜像带的是某一次发布留下的
+#        release-<编号> 标签时沿用那次的提交；都没给时如实提示
 #    R10 全程没有删除任何东西：数据卷、最开始的镜像、各次发布的回滚点都还在，发布之前创建的数据还在
 #    R11 控制台里有 AI 任务正在执行：发布先等它结束，任务结束后才切换（切换会重建控制台容器，任务还在时不能切）
 #    R12 任务一直不结束（超过最长等待时间）：不切换，线上没有任何变化，记录如实写明，候选镜像留着可以直接再发；
@@ -82,9 +86,14 @@ PORT_CONTROL=$(getenv CONTROL_PORT); PORT_CONTROL=${PORT_CONTROL:-42617}
 SVC=(control app-dev app-prod)
 SERVICES="control app-dev app-prod"
 image_of() { printf '%s-%s' "$PROJECT" "$1"; }
+# 镜像按内容识别（平台清单的摘要），与 release.sh 用同一组函数。docker images 里的镜像 ID 是索引的摘要：同一份内容每构建一次都不一样，
+# 容器创建时用的那个索引还可能被清理掉，按它比较会得出错误的结论
+IMAGE_PROBE="${PREFIX}-release-test-probe"
+. "$REPO/deploy/bin/image-id.sh"
 short() { printf '%s' "${1#sha256:}" | cut -c1-12; }
-running() { local cid; cid=$(dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1); [ -n "$cid" ] && dc inspect --format '{{.Image}}' "$cid" || true; }
-latest() { dc image inspect --format '{{.Id}}' "$(image_of "$1"):latest" 2>/dev/null || true; }
+running() { local cid; cid=$(dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1); [ -n "$cid" ] && running_manifest "$cid" || true; }     # 正在运行的镜像内容
+latest()  { image_manifest "$(image_of "$1"):latest"; }                                                                            # latest 标签指向的镜像内容
+cid_of()  { dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1; }                                                               # 正在运行的容器 ID
 tags_now() { dc images --format '{{.Repository}}:{{.Tag}}' | grep -c "$1" || true; }      # 标签里含这个字样的个数
 release_id() { sed -n 's/.*发布编号 \([0-9-]*\).*/\1/p' <<<"$1" | head -n1; }
 record_result() { sed -n 's/^REL_RESULT=//p' "$RUN_DIR/$1/release.env" 2>/dev/null; }
@@ -194,12 +203,40 @@ ARG BASE
 FROM $BASE
 LABEL devforge.test.variant=1
 EOF
+# 控制台的“切换之后起不来”的版本：健康检查的临时容器里正常启动（那里带着 AUTH_USERNAME=release-check），真正切换时 8 秒后退出。
+# 健康检查通过、切换后才出问题——只能带着真实数据卷才会出现的问题（例如数据库迁移失败）就是这个样子
+FAILING="release-test-failing-control:$(date +%s)"
+FAILDIR="$INSTALL/deploy/.run/release-test-failing-control"; rm -rf "$FAILDIR"; mkdir -p "$FAILDIR"
+cat > "$FAILDIR/entrypoint.sh" <<'EOF'
+#!/bin/sh
+# release_test（TASK-12）专用：健康检查的临时容器（AUTH_USERNAME=release-check）里正常启动；其余情况 8 秒后退出
+if [ "${AUTH_USERNAME:-}" = release-check ]; then exec /app/entrypoint.sh "$@"; fi
+sleep 8
+echo "release_test：模拟切换之后控制台起不来" >&2
+exit 1
+EOF
+cat > "$FAILDIR/Dockerfile" <<'EOF'
+ARG BASE
+FROM $BASE
+LABEL devforge.test.variant=1
+COPY --chmod=755 entrypoint.sh /release-test-entrypoint.sh
+ENTRYPOINT ["/release-test-entrypoint.sh"]
+EOF
+dc build -q -t "$FAILING" --build-arg BASE="$(image_of control):latest" "$FAILDIR" >/dev/null 2>&1 || { echo "构建“切换之后起不来”的控制台镜像失败" >&2; exit 2; }
+rm -rf "$FAILDIR"
 APP=$(getenv APP_FRONTEND_PORT); APP=${APP:-53781}
 FASTARG=(); [ "$FAST" = 1 ] && FASTARG=(--skip-app-check)
 
 # 最开始的状态
 declare -A START=() START_LATEST=()
 for s in $SERVICES; do START[$s]=$(running "$s"); START_LATEST[$s]=$(latest "$s"); done
+# 发布脚本给回滚点打标签时，要有一份内容相同、现在还存在的镜像。这里先核对有，并给“最开始的镜像”各留一个测试自己的标签：
+# 之后 latest 挪到别的镜像上时它才不会变成没有标签的镜像；R10 靠这个标签核对这一份内容没有被删
+for s in $SERVICES; do
+    first=$(rollback_source "$(image_of "$s")" "$(cid_of "$s")" "${START[$s]}")
+    [ -n "$first" ] || { echo "找不到与 $(image_of "$s") 正在运行的内容（${START[$s]:0:12}）相同、现在还存在的镜像：发布脚本没法给它打回滚点。先给它补一个标签（docker tag <那个镜像> <名字>）再测" >&2; exit 2; }
+    dc tag "$first" "release-test-start:$s"
+done
 VOLS_BEFORE=$(dc volume ls --format '{{.Name}}' | grep -E "^${PROJECT}_(app-data|control-data|claude-home|claude-data)$" | sort | tr '\n' ' ')
 TAGS_CAND_BEFORE=$(tags_now ":candidate-")
 FAILED_RECORDS_BEFORE=$(cat "$RUN_DIR"/*/release.env 2>/dev/null | grep -c "health-check-failed" || true)
@@ -239,7 +276,7 @@ for s in $SERVICES; do dc image rm "$(image_of "$s"):candidate-$ID3" >/dev/null 
 # ---- R4 ---------------------------------------------------------------------------------------------------------
 rl r4-release --images "$(image_of control):latest" "$VARIANT-app" "${FASTARG[@]}" --yes
 ID4=$(release_id "$out")
-rb=1; for s in $SERVICES; do [ "$(dc image inspect --format '{{.Id}}' "$(image_of "$s"):rollback-$ID4" 2>/dev/null)" = "${START[$s]}" ] || rb=0; done
+rb=1; for s in $SERVICES; do [ "$(image_manifest "$(image_of "$s"):rollback-$ID4")" = "${START[$s]}" ] || rb=0; done
 [ "$(record_result "$ID4")" = switched ] && [ -s "$RUN_DIR/CURRENT" ] || rb=0
 st=$("$RELEASE" status 2>&1)
 case "$st" in *"release-$ID4"*) ;; *) rb=0 ;; esac
@@ -269,7 +306,7 @@ fi
 BEFORE6=(); for s in $SERVICES; do BEFORE6+=("$(running "$s")"); done
 rl r6-release --images "$VARIANT-control" "$VARIANT-app" --yes "${FASTARG[@]}"
 ID6=$(release_id "$out")
-want6=(); for s in $SERVICES; do [ "$s" = control ] && want6+=("$(dc image inspect --format '{{.Id}}' "$VARIANT-control")") || want6+=("$(dc image inspect --format '{{.Id}}' "$VARIANT-app")"); done
+want6=(); for s in $SERVICES; do [ "$s" = control ] && want6+=("$(image_manifest "$VARIANT-control")") || want6+=("$(image_manifest "$VARIANT-app")"); done
 ok=1; [ "$rc" = 0 ] || ok=0
 same_as "${want6[@]}" || ok=0
 marker_there || ok=0
@@ -277,23 +314,42 @@ rl r6-rollback rollback "$ID6"; out2=$out; rc2=$rc
 ID6R=$(sed -n 's/.*回滚前的镜像保留为 rollback-\([0-9-]*\).*/\1/p' <<<"$out2" | head -n1)
 same_as "${BEFORE6[@]}" || ok=0
 [ "$rc2" = 0 ] && [ "$(record_result "$ID6R")" = "rollback-to-$ID6" ] || ok=0      # 回滚本身也留了回滚点：指向回滚前的（对照）镜像
-[ "$(dc image inspect --format '{{.Id}}' "$(image_of control):rollback-$ID6R" 2>/dev/null)" = "${want6[0]}" ] || ok=0
+[ "$(image_manifest "$(image_of control):rollback-$ID6R")" = "${want6[0]}" ] || ok=0
 marker_there || ok=0
 record "R6 发布另一个版本的镜像再 rollback：容器回到发布之前的镜像；回滚本身也留了回滚点；数据还在" $ok \
     "发布退出码 $rc（切换后用对照镜像=$([ "$rc" = 0 ] && echo 是 || echo 否)）；回滚退出码 $rc2（回到之前的镜像=$(same_as "${BEFORE6[@]}" && echo 是 || echo 否)）；回滚记录 $(record_result "$ID6R")"
 
 # ---- R7 ---------------------------------------------------------------------------------------------------------
+# 第一个服务（app-dev，给的镜像一起来就退出）：发布到这里就停了，控制台和 app-prod 还没轮到
+BEFORE7=(); for s in $SERVICES; do BEFORE7+=("$(running "$s")"); done
 rl r7-switch-fail --images "$VARIANT-control" "$BAD" --yes --skip-app-check
 ID7=$(release_id "$out")
 ok=1; [ "$rc" != 0 ] || ok=0
-same_as "${BEFORE6[@]}" || ok=0
+same_as "${BEFORE7[@]}" || ok=0
 latest_back=1
-for i in 0 1 2; do [ "$(latest "${SVC[$i]}")" = "${BEFORE6[$i]}" ] || latest_back=0; done
+for i in 0 1 2; do [ "$(latest "${SVC[$i]}")" = "${BEFORE7[$i]}" ] || latest_back=0; done
 [ "$(record_result "$ID7")" = switched-then-rolled-back ] || ok=0
-dc image inspect "$(image_of control):failed-$ID7" >/dev/null 2>&1 || ok=0
+grep -q "app-dev 一起来就退出了" <<<"$out" || ok=0
+dc image inspect "$(image_of app-dev):failed-$ID7" >/dev/null 2>&1 || ok=0          # 真正换过的那个服务：没发成的候选镜像留 failed-<编号>
+untouched=1; for s in control app-prod; do dc image inspect "$(image_of "$s"):failed-$ID7" >/dev/null 2>&1 && untouched=0; done
+[ "$untouched" = 1 ] || ok=0                                                          # 还没轮到的两个服务没有被换过：不该有
 marker_there || ok=0
-record "R7 切换后有服务一起来就退出：自动回到回滚点，线上恢复；没有通过的镜像保留为 failed-*" $ok \
-    "退出码 $rc；三个容器回到发布前的镜像=$(same_as "${BEFORE6[@]}" && echo 是 || echo 否)；latest 也回去了=$latest_back；记录 $(record_result "$ID7")"
+record "R7 切换后第一个服务一起来就退出：自动回到回滚点，线上恢复；没发成的候选镜像保留为 failed-*" $ok \
+    "退出码 $rc；三个容器回到发布前的镜像=$(same_as "${BEFORE7[@]}" && echo 是 || echo 否)；latest 也回去了=$latest_back；记录 $(record_result "$ID7")"
+
+# app-dev 已经换成新镜像并就绪，控制台起来了又退出：app-dev 也要回到回滚点；动过的两个服务各留一个 failed-<编号>
+rl r7b-control-fails --images "$FAILING" "$VARIANT-app" --yes --skip-app-check
+ID7B=$(release_id "$out")
+ok=1; [ "$rc" != 0 ] || ok=0
+same_as "${BEFORE7[@]}" || ok=0
+[ "$(record_result "$ID7B")" = switched-then-rolled-back ] || ok=0
+grep -q "${PREFIX}-app-dev 已就绪" <<<"$out" && grep -q "${PREFIX}-control 在 120 秒内没有就绪" <<<"$out" || ok=0
+tagged=1; for s in app-dev control; do dc image inspect "$(image_of "$s"):failed-$ID7B" >/dev/null 2>&1 || tagged=0; done
+dc image inspect "$(image_of app-prod):failed-$ID7B" >/dev/null 2>&1 && tagged=0       # 还没轮到 app-prod：不该有
+[ "$tagged" = 1 ] || ok=0
+marker_there || ok=0
+record "R7 切换到一半控制台起不来（app-dev 已换成新镜像）：app-dev 也一起回到回滚点，线上恢复；动过的两个服务留 failed-*" $ok \
+    "退出码 $rc；三个容器回到发布前的镜像=$(same_as "${BEFORE7[@]}" && echo 是 || echo 否)；动过的服务都有 failed-*=$tagged；记录 $(record_result "$ID7B")"
 
 # ---- R8 ---------------------------------------------------------------------------------------------------------
 dc image rm "$(image_of control):rollback-$ID4" >/dev/null 2>&1
@@ -301,7 +357,7 @@ rl r8-rollback-missing rollback "$ID4"
 ok=1; [ "$rc" != 0 ] && grep -q "已经不存在" <<<"$out" || ok=0
 same_as "${BEFORE6[@]}" || ok=0
 record "R8 回滚点被删掉后再 rollback：拒绝，不做任何改动" $ok "退出码 $rc"
-dc tag "${START[control]}" "$(image_of control):rollback-$ID4" 2>/dev/null || true      # 补回去，R10 要数它
+back=$(rollback_source "$(image_of control)" "$(cid_of control)" "${START[control]}"); [ -n "$back" ] && dc tag "$back" "$(image_of control):rollback-$ID4" 2>/dev/null || true      # 补回去，R10 要数它
 
 # ---- R11 --------------------------------------------------------------------------------------------------------
 # 临时保存一份指向假接口的模型配置（这个实例原本没有配置模型：开头已经核对过），不调用任何真实模型
@@ -415,23 +471,78 @@ if [ "$STUB_READY" = 1 ]; then
 fi
 
 # ---- R9 ---------------------------------------------------------------------------------------------------------
-if [ "$GUARD" = 1 ] && grep -q "allow-other-commit" "$REPO/install.sh" 2>/dev/null && [ -n "$HEAD0" ] && git -C "$INSTALL" rev-parse --verify --quiet HEAD~1 >/dev/null 2>&1; then
-    before_lates=(); for s in $SERVICES; do before_lates+=("$(latest "$s")"); done
-    # 安装目录检出到上一个提交（它不包含 R5 发布的那个提交），同时把带防降级检查的这一版 install.sh 放进去：
-    # 模拟“安装目录里有新的安装脚本、但检出的提交不包含最近一次发布的提交”。
-    # 被测脚本所在的检出（REPO）通常就是安装目录：所以要在检出上一个提交之前，先把新的 install.sh 另存一份
+# install.sh 的防降级检查 + deploy/release.sh --images 的提交号。场景：安装目录里是带检查的这一版 install.sh，检出的提交还是上一个
+if [ "$GUARD" = 1 ] && grep -q "allow-other-commit" "$REPO/install.sh" 2>/dev/null && grep -q -- "--commit" "$RELEASE" 2>/dev/null \
+        && [ -n "$HEAD0" ] && git -C "$INSTALL" rev-parse --verify --quiet HEAD~1 >/dev/null 2>&1; then
+    OLD_COMMIT=$(git -C "$INSTALL" rev-parse HEAD~1)
     mkdir -p "$INSTALL/deploy/.run"
-    cp "$REPO/install.sh" "$INSTALL/deploy/.run/release-test-install.sh" && grep -q "allow-other-commit" "$INSTALL/deploy/.run/release-test-install.sh" \
-        && git -C "$INSTALL" checkout -q HEAD~1 && cp "$INSTALL/deploy/.run/release-test-install.sh" "$INSTALL/install.sh"
-    (cd "$INSTALL" && bash install.sh --yes --skip-host > deploy/.run/release-test-install-guard.log 2>&1); rc=$?
-    grep -q "不包含线上最近一次发布" "$INSTALL/deploy/.run/release-test-install-guard.log" 2>/dev/null || rc=99
-    unchanged=1; for i in 0 1 2; do [ "$(latest "${SVC[$i]}")" = "${before_lates[$i]}" ] || unchanged=0; done
-    git -C "$INSTALL" checkout -q -- install.sh && git -C "$INSTALL" checkout -q "$HEAD0"
-    (cd "$INSTALL" && bash install.sh --yes --skip-host > deploy/.run/release-test-reinstall.log 2>&1); rc2=$?
-    ok=1; [ "$rc" != 0 ] && [ "$unchanged" = 1 ] && [ "$rc2" = 0 ] || ok=0
+    # 被测脚本所在的检出（REPO）通常就是安装目录：要在检出上一个提交之前，先把新的 install.sh 另存一份
+    cp "$REPO/install.sh" "$INSTALL/deploy/.run/release-test-install.sh"
+    on_old_commit() { git -C "$INSTALL" checkout -q -- install.sh; git -C "$INSTALL" checkout -q "$OLD_COMMIT" && cp "$INSTALL/deploy/.run/release-test-install.sh" "$INSTALL/install.sh"; }
+    back_to_head()   { git -C "$INSTALL" checkout -q -- install.sh; git -C "$INSTALL" checkout -q "$HEAD0"; }
+    run_install() { (cd "$INSTALL" && bash install.sh --yes --skip-host > "deploy/.run/release-test-$1.log" 2>&1); echo "$?"; }     # 只输出退出码
+    lates=(); for s in $SERVICES; do lates+=("$(latest "$s")"); done
+    newest_rec()    { sed -n 's/^REL_COMMIT=//p' "$RUN_DIR/$1/release.env" 2>/dev/null; }
+    current_commit() { read -r c _ < "$RUN_DIR/CURRENT" 2>/dev/null && printf '%s' "$c"; }
+    same_latest()   { local i; for i in 0 1 2; do [ "$(latest "${SVC[$i]}")" = "${lates[$i]}" ] || return 1; done; }
+    moved_latest()  { local i; for i in 0 1 2; do [ "$(latest "${SVC[$i]}")" != "${lates[$i]}" ] || return 1; done; }
+    guard_ok()      { [ "$2" != 0 ] && [ "$2" != 99 ] && grep -q "$1" "$INSTALL/deploy/.run/$3.log" 2>/dev/null; }
+
+    # a. 用现成镜像发布时加 --commit：发布记录和 CURRENT 里记下提交号（镜像与线上的相同，不重建容器）
+    rl r9a-images-commit --images "$(image_of control):latest" "$(image_of app-dev):latest" --commit "$HEAD0" --yes --skip-app-check
+    ID9A=$(release_id "$out")
+    ok=1; [ "$rc" = 0 ] || ok=0
+    [ "$(current_commit)" = "$HEAD0" ] && [ "$(newest_rec "$ID9A")" = "$HEAD0" ] || ok=0
+    grep -q "按提交 ${HEAD0:0:12} 记入发布记录" <<<"$out" || ok=0
+    record "R9 用现成镜像发布时加 --commit <提交号>：发布记录和 CURRENT 里记下提交号" $ok \
+        "退出码 $rc；CURRENT 里的提交 $(current_commit | cut -c1-12)（HEAD ${HEAD0:0:12}）；记录 $(record_result "$ID9A")"
+    cand_before=$(tags_now ":candidate-")
+    rl r9a-bad-commit --images "$(image_of control):latest" "$(image_of app-dev):latest" --commit "no-such-revision-release-test" --yes --skip-app-check
+    ok=1; [ "$rc" != 0 ] && grep -q "找不到提交" <<<"$out" || ok=0
+    [ "$(tags_now ":candidate-")" = "$cand_before" ] || ok=0            # 给了错的提交号：任何标签都没动
+    rl r9a-commit-alone --commit "$HEAD0" --yes --skip-app-check
+    [ "$rc" != 0 ] && grep -q "只和 --images 一起用" <<<"$out" || ok=0
+    record "R9 --commit 给了仓库里没有的提交号，或者没带 --images：直接拒绝，不做任何改动" $ok "退出码 $rc"
+
+    # b. 检出的提交不包含最近一次发布的提交：拒绝重新构建，latest 没有变
+    on_old_commit; rc_b=$(run_install install-guard-old)
+    record "R9 install.sh：检出的提交不包含最近一次发布的那一个时拒绝重新构建" "$(guard_ok "不包含线上最近一次发布" "$rc_b" "release-test-install-guard-old" && same_latest && echo 1 || echo 0)" \
+        "退出码 $rc_b；latest 没变=$(same_latest && echo 是 || echo 否)；日志里出现“构建镜像”字样 $(grep -c "构建镜像" "$INSTALL/deploy/.run/release-test-install-guard-old.log" 2>/dev/null) 次，0 次说明没有走到构建那一步"
+
+    # c. 用现成镜像发布、没带 --commit：如实提示没有记下提交号；这时 install.sh 不知道线上是哪个提交，也拒绝
+    back_to_head
+    rl r9c-images-no-commit --images "$(image_of control):latest" "$(image_of app-dev):latest" --yes --skip-app-check
+    ID9C=$(release_id "$out")
+    ok=1; [ "$rc" = 0 ] && [ "$(current_commit)" = "-" ] || ok=0
+    grep -q "没有记下提交号" <<<"$out" || ok=0
+    record "R9 用现成镜像发布、没给 --commit：如实提示这次没有记下提交号" $ok "退出码 $rc；CURRENT 里的提交号是“$(current_commit)”；记录 $(record_result "$ID9C")"
+    on_old_commit; rc_c=$(run_install install-guard-unknown)
+    record "R9 install.sh：发布记录里没有提交号时（不知道线上是哪个提交）也拒绝重新构建" "$(guard_ok "不知道线上最近一次发布" "$rc_c" "release-test-install-guard-unknown" && same_latest && echo 1 || echo 0)" \
+        "退出码 $rc_c；latest 没变=$(same_latest && echo 是 || echo 否)；日志里出现“构建镜像”字样 $(grep -c "构建镜像" "$INSTALL/deploy/.run/release-test-install-guard-unknown.log" 2>/dev/null) 次"
+
+    # d. 重新发布某一次发布的镜像（两个镜像带的是同一次发布的 release-<编号> 标签）：不用再给 --commit，提交号从那次的发布记录里沿用
+    back_to_head
+    rl r9d-reuse-release --images "$(image_of control):release-$ID9A" "$(image_of app-dev):release-$ID9A" --yes --skip-app-check
+    ID9D=$(release_id "$out")
+    ok=1; [ "$rc" = 0 ] || ok=0
+    [ "$(current_commit)" = "$HEAD0" ] && [ "$(newest_rec "$ID9D")" = "$HEAD0" ] || ok=0
+    grep -q "按那次的发布记录" <<<"$out" || ok=0
+    record "R9 重新发布某一次发布的镜像（带 release-<编号> 标签）：提交号从那次的发布记录里沿用" $ok \
+        "退出码 $rc；CURRENT 里的提交 $(current_commit | cut -c1-12)；记录 $(record_result "$ID9D")"
+
+    # e. 明确加 --allow-other-commit：有提示，按现在检出的（旧）内容重新构建，latest 被换掉
+    on_old_commit; rc_e=$(run_install install-allow)
+    ok=1; [ "$rc_e" = 0 ] && grep -q "按 --allow-other-commit" "$INSTALL/deploy/.run/release-test-install-allow.log" 2>/dev/null || ok=0
+    moved=1; moved_latest || moved=0          # 上一个提交和最近的提交构建出来的镜像内容相同时（只改了脚本和文档），latest 指向的内容不会变
+    record "R9 install.sh 加 --allow-other-commit：有提示，按现在检出的内容重新构建" $ok "退出码 $rc_e；latest 的内容变了=$([ "$moved" = 1 ] && echo 是 || echo 否)（这两个提交构建出来的镜像内容相同，所以没有变是正常的）"
+
+    # f. 回到最近的提交，不加任何参数重复安装：通过，数据还在
+    back_to_head; rc_f=$(run_install install-reinstall)
+    ok=1; [ "$rc_f" = 0 ] || ok=0
     marker_there || ok=0
-    record "R9 install.sh：检出的提交不包含最近一次发布的那一个时拒绝重新构建；切回去之后重复安装通过，数据还在" $ok \
-        "旧提交上执行 install.sh 的退出码 $rc（latest 没变=$unchanged；日志里出现“构建镜像”字样 $(grep -c "构建镜像" "$INSTALL/deploy/.run/release-test-install-guard.log" 2>/dev/null) 次，0 次说明没有走到构建那一步）；切回 ${HEAD0:0:12} 后重复安装的退出码 $rc2"
+    record "R9 切回最近的提交后重复安装（不加参数）：通过，数据还在" $ok "退出码 $rc_f"
+    back_to_head; rm -f "$INSTALL/deploy/.run/release-test-install.sh"
+    [ "$(git -C "$INSTALL" rev-parse HEAD)" = "$HEAD0" ] || echo "注意：测试结束后安装目录没有回到 ${HEAD0:0:12}"
 else
     record "R9 install.sh 防降级检查" 0 "跳过：这一版 install.sh 没有防降级检查，或者安装目录不是 git 检出、没有上一个提交"
 fi
@@ -439,10 +550,10 @@ fi
 # ---- R10 --------------------------------------------------------------------------------------------------------
 vols_now=$(dc volume ls --format '{{.Name}}' | grep -E "^${PROJECT}_(app-data|control-data|claude-home|claude-data)$" | sort | tr '\n' ' ')
 ok=1; [ "$vols_now" = "$VOLS_BEFORE" ] || ok=0
-for s in $SERVICES; do dc image inspect "${START[$s]}" >/dev/null 2>&1 || ok=0; done
+for s in $SERVICES; do [ "$(image_manifest "release-test-start:$s")" = "${START[$s]}" ] || ok=0; done      # 最开始运行的那份内容还在（测试开始时给它留的标签还指着它）
 [ "$(tags_now ":rollback-")" -ge 3 ] || ok=0
 marker_there || ok=0
-dc image rm "$VARIANT-control" "$VARIANT-app" >/dev/null 2>&1 || true      # 对照镜像的标签去掉（层还被 failed-* / rollback-* 用着）
+dc image rm "$VARIANT-control" "$VARIANT-app" "$FAILING" release-test-start:control release-test-start:app-dev release-test-start:app-prod >/dev/null 2>&1 || true      # 测试建的标签去掉（镜像层还被 failed-* / rollback-* 用着）
 record "R10 全程没有删除任何东西：数据卷、最开始的镜像、回滚点、发布前的数据都在" $ok "数据卷 $vols_now；回滚点标签 $(tags_now ":rollback-") 个"
 
 # ---- 清理测试创建的会话 -------------------------------------------------------------------------------------------

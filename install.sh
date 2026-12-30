@@ -28,8 +28,9 @@
 #      --skip-host    不执行 deploy/01-install-host.sh（Docker、Swap、Nginx 都已经自己配置好时使用）
 #      --yes          不询问，全部取默认值（管理员账号取环境变量 DEVFORGE_ADMIN_USERNAME / DEVFORGE_ADMIN_PASSWORD，
 #                     没有就随机生成，并在最后显示一次密码）。没有终端时自动按这种方式运行
-#      --allow-other-commit   这个目录检出的提交不包含最近一次用 deploy/release.sh 发布的那一个时，仍然按当前检出的内容
-#                             重新构建（默认拒绝：那会把线上换回旧版本）
+#      --allow-other-commit   最近一次用 deploy/release.sh 发布的提交不在这个目录的检出里，或者发布记录里没有提交号
+#                             （那一次是用现成镜像发布的，或者是一次回滚）时，仍然按当前检出的内容重新构建。
+#                             默认这两种情况都拒绝：前一种会把线上换回旧版本，后一种没法判断
 #      -h, --help     显示这份说明
 # =============================================================================
 set -Eeuo pipefail
@@ -52,7 +53,7 @@ ok()   { printf '    \033[1;32mOK\033[0m   %s\n' "$*"; }
 info() { printf '         %s\n' "$*"; }
 warn() { printf '    \033[1;33m注意\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[1;31m失败\033[0m  %s\n\n' "$*" >&2; exit 1; }
-usage() { sed -n '3,32p' "$0" | sed -E 's/^#( |$)//'; }
+usage() { sed -n '3,34p' "$0" | sed -E 's/^#( |$)//'; }
 
 on_error() {
     local rc=$?
@@ -301,15 +302,32 @@ done
 ok "四个端口都可用（监听地址 $BIND）"
 
 # ---------------------------------------------------------------- 5. 构建
-# 用 deploy/release.sh 发布过之后，线上跑的是那次发布的提交。这个目录检出的内容如果不包含它
-# （还停在旧的分支或提交），在这里重新构建会把线上换回旧版本：先拒绝，并说清楚怎么办（TASK-12）
-if [ "$SKIP_BUILD" != "1" ] && [ -f "$RUN_DIR/releases/CURRENT" ] && git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
-    REL_COMMIT=""; REL_ID=""
-    read -r REL_COMMIT REL_ID _ < "$RUN_DIR/releases/CURRENT" || true
-    if [ -n "$REL_COMMIT" ] && [ "$REL_COMMIT" != "-" ] && ! git -C "$ROOT" merge-base --is-ancestor "$REL_COMMIT" HEAD >/dev/null 2>&1; then
-        HEAD_COMMIT=$(git -C "$ROOT" rev-parse --short=12 HEAD)
-        [ "$ALLOW_OTHER_COMMIT" = "1" ] || die "这个目录检出的提交是 ${HEAD_COMMIT}，它不包含线上最近一次发布（$REL_ID）部署的提交 ${REL_COMMIT:0:12}。在这里重新构建会把线上换回 ${HEAD_COMMIT}。要升级线上，二选一：先把这个目录更新到要发布的提交（git checkout <提交>）再执行本脚本；或者 bash deploy/release.sh <提交>。确实要按现在检出的内容重新构建，加 --allow-other-commit"
-        warn "按 --allow-other-commit：这个目录检出的提交 ${HEAD_COMMIT} 不包含线上最近一次发布（$REL_ID）的 ${REL_COMMIT:0:12}，重新构建会把线上换成现在检出的内容"
+# 防降级检查（TASK-12）：用 deploy/release.sh 发布过之后，线上跑的是那次发布的提交，而 install.sh 的构建结果是直接盖成 latest 的。
+# 所以重新构建之前先看 deploy/.run/releases/CURRENT 里记的提交号，两种情况不直接构建：
+#   · 这个目录检出的提交不包含最近一次发布部署的提交（还停在旧的分支或提交）：重新构建会把线上换回旧版本
+#   · 记录里没有提交号（最近一次是用现成镜像发布的，或者是一次回滚）：没法判断是不是降级
+# 两种情况都先拒绝并说清楚怎么办；确实要按现在检出的内容重新构建，加 --allow-other-commit
+# 这个函数只用到 git，单独取出来就能测（deploy/tests/release_unit_test.sh）。它放在 install.sh 里、不放进 deploy/bin/：
+# 新的 install.sh 被单独拷到一个旧的检出里时（那里面还没有 deploy/bin/ 下的新文件），检查也要在
+install_refusal() {     # $1=安装目录。要操作者确认才能重新构建时输出原因；可以直接构建时什么都不输出
+    local root=$1 rel_commit='' rel_id='' head
+    [ -f "$root/deploy/.run/releases/CURRENT" ] || return 0                 # 这个目录还没有用 release.sh 发布过
+    git -C "$root" rev-parse --verify --quiet HEAD >/dev/null 2>&1 || return 0        # 不是 Git 检出（解压的源码包）：没有提交号可比
+    read -r rel_commit rel_id _ < "$root/deploy/.run/releases/CURRENT" || true
+    head=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null || echo '?')
+    if [ -z "$rel_commit" ] || [ "$rel_commit" = "-" ]; then
+        printf '不知道线上最近一次发布（%s）部署的是哪个提交：发布记录里没有提交号（那一次是用现成镜像发布的，或者是一次回滚），没法判断在这里重新构建会不会把线上换回旧版本。' "${rel_id:-编号没有记下}"
+    elif ! git -C "$root" merge-base --is-ancestor "$rel_commit" HEAD >/dev/null 2>&1; then
+        # 记下的提交在本地找不到时 merge-base 也是失败：同样算“不包含”（这个检出里确实没有它）
+        printf '这个目录检出的提交是 %s，它不包含线上最近一次发布（%s）部署的提交 %s，在这里重新构建会把线上换回 %s。' \
+            "$head" "${rel_id:-编号没有记下}" "${rel_commit:0:12}" "$head"
+    fi
+}
+if [ "$SKIP_BUILD" != "1" ]; then
+    REFUSAL=$(install_refusal "$ROOT") || REFUSAL=''
+    if [ -n "$REFUSAL" ]; then
+        [ "$ALLOW_OTHER_COMMIT" = "1" ] && warn "按 --allow-other-commit：${REFUSAL}按现在检出的内容重新构建" \
+            || die "${REFUSAL}要升级线上：先把这个目录更新到要发布的提交（git checkout <提交号>）再执行本脚本，或者 bash deploy/release.sh <提交号>。确实要按现在检出的内容重新构建，加 --allow-other-commit"
     fi
 fi
 STEP_NO=5; STEP="构建镜像"; say "5. $STEP"

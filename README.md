@@ -141,7 +141,7 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 
 > 也可以用 IP 直接访问：把安装目录里 `.env`（安装时生成，不在 Git 仓库里）的 `BIND_HOST` 改成 `0.0.0.0`，再执行 `bash deploy/03-up.sh --with-prod`。这样开发环境也会对外暴露，只建议在可信网络里这样做。要长期使用，请按[域名与 HTTPS](docs/DEPLOY.md)配置。
 
-`install.sh` 可以重复执行：已存在的 `.env` 和数据不会被改动；它适用于安装中断后重试。实例已经在运行时要换版本，用 `bash deploy/release.sh <提交号>`（见下面「日常运维」里的更新版本）。全部参数见 `bash install.sh --help`。
+`install.sh` 可以重复执行：已存在的 `.env` 和数据不会被改动；它适用于安装中断后重试。用 `deploy/release.sh` 发布过之后，这个目录检出的提交不包含线上最近一次发布的提交时，`install.sh` 会拒绝重新构建（那会把线上换回旧版本；确实要这样做加 `--allow-other-commit`）。实例已经在运行时要换版本，用 `bash deploy/release.sh <提交号>`（见下面「日常运维」里的更新版本）。全部参数见 `bash install.sh --help`。
 
 ## 模型配置
 
@@ -264,7 +264,7 @@ bash deploy/uninstall.sh --purge     # 危险：连同数据卷一起删除，�
 
 ```
 DevForge/
-├── install.sh              一键安装（重复执行 = 升级 / 修复）
+├── install.sh              一键安装（安装中断后可以重复执行；升级已安装的实例用 deploy/release.sh）
 ├── docker-compose.yml      三个容器的定义
 ├── Dockerfile              控制台镜像
 ├── .env.example            本机配置示例（安装脚本用它生成 .env）

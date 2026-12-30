@@ -5,7 +5,8 @@
 #  给已经在运行的实例换版本时用它，在安装目录里执行（目录里要有 .env）。全新安装仍然用 install.sh。
 #
 #      bash deploy/release.sh <提交号>                            发布这个提交（也可以写分支名、HEAD；只用已经提交的内容）
-#      bash deploy/release.sh --images <control 镜像> <app 镜像>   不构建：用已经构建好的两个候选镜像走后面的流程
+#      bash deploy/release.sh --images <control 镜像> <app 镜像> [--commit <提交号>]
+#                                                                    不构建：用已经构建好的两个候选镜像走后面的流程
 #      bash deploy/release.sh rollback <发布编号>                 回到这次发布之前的版本
 #      bash deploy/release.sh status                               现在运行的是哪个镜像、有哪些发布和回滚点
 #      bash deploy/release.sh --help
@@ -22,6 +23,9 @@
 #       再确认生产环境的页面能打开，并用 .env 里的管理员账号实际登录一次
 #    6. 切换之后有服务起不来、页面打不开：自动回到回滚点，等它就绪，如实报告
 #
+#  “线上正在运行的是哪个镜像”按内容判断（平台清单的摘要，见 deploy/bin/image-id.sh），不按 docker images 里的镜像 ID：
+#  同一份内容每构建一次，镜像 ID 都会变。内容没有变化的服务在切换时不会被重建。
+#
 #  不会做的事：不删除任何镜像、回滚点、数据卷、备份和安装目录里的文件；不改 .env 和 Nginx；
 #  不输出任何密钥（日志里也没有）。没有发布成功时，只清掉这一次自己建的临时容器、临时数据卷和候选镜像的标签。
 #
@@ -31,6 +35,7 @@
 #      --keep-candidate   没有发布成功时保留候选镜像的标签（默认去掉它，释放磁盘；构建日志保留）
 #      --ignore-running-tasks   不等控制台空闲：正在执行和排队的 AI 任务会被打断，发布到生产环境也会被打断。
 #                             只在控制台已经没法正常使用、里面的任务结束不了的时候用
+#      --commit <提交号>  与 --images 一起用：这两个镜像是从哪个提交构建的。记进发布记录；install.sh 的防降级检查靠它（见下面最后一段）
 #
 #  环境变量：
 #      DEVFORGE_SOURCE_REPO   从哪个 Git 仓库导出提交（默认：安装目录自己）。安装目录不是 Git 仓库，
@@ -39,9 +44,12 @@
 #      DEVFORGE_IDLE_WAIT     切换前控制台里一直有 AI 任务在执行时，最多等多少秒（默认 600）。超过就不切换，
 #                             候选镜像留着，等控制台空闲后用 --images 直接发布
 #
-#  发布不会改动安装目录里的文件。发布成功后，部署的提交号记在 deploy/.run/releases/CURRENT：
-#  之后再在这个目录里执行 install.sh，它会核对这个目录检出的提交是不是最近一次发布的那个，不是就拒绝
-#  （否则 install.sh 会按旧检出重新构建，把线上换回旧版本）。
+#  发布不会改动安装目录里的文件。发布成功后，部署的提交号记在 deploy/.run/releases/CURRENT：之后再在这个目录里执行
+#  install.sh，它会核对这个目录检出的提交是不是包含最近一次发布的那个，不包含就拒绝（否则 install.sh 会按旧检出重新构建，
+#  把线上换回旧版本）。
+#  用 --images 发布时提交号这样来：给了 --commit 就记它；没给时，两个镜像带的要是同一次发布留下的 candidate-<编号> 或
+#  release-<编号> 标签，就沿用那次发布记下的提交；都没有时记成“-”——之后在这个目录里执行 install.sh 要加 --allow-other-commit
+#  （install.sh 不知道线上是哪个提交，不敢直接重新构建）。
 # =============================================================================
 set -Eeuo pipefail
 
@@ -57,7 +65,7 @@ ok()   { printf '    \033[1;32mOK\033[0m   %s\n' "$*"; }
 info() { printf '         %s\n' "$*"; }
 warn() { printf '    \033[1;33m注意\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[1;31m停止\033[0m  %s\n\n' "$*" >&2; exit 1; }
-usage() { sed -n '3,44p' "$0" | sed -E 's/^#( |$)//'; }
+usage() { sed -n '3,49p' "$0" | sed -E 's/^#( |$)//'; }
 # 看用法不需要 .env：先于下面的检查处理
 case "${1:-}" in
     -h|--help) usage; exit 0 ;;
@@ -72,11 +80,14 @@ dc() {
 getenv() { envget "$1" "$ENV_FILE"; }
 # 纯字符串判断的两个函数（control_busy_reason、prod_entry_problem）和这个脚本放在一起发布，不从安装目录里取
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/bin" && pwd)/release-lib.sh"
+# 镜像身份的三个函数（image_manifest、running_manifest、rollback_source）要从 docker 读，也和这个脚本放在一起发布
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/bin" && pwd)/image-id.sh"
 
 PROJECT=$(getenv COMPOSE_PROJECT_NAME); PROJECT=$(echo "${PROJECT:-$(basename "$ROOT")}" | tr 'A-Z' 'a-z')      # 与 deploy/02-build.sh 相同的规则
 PREFIX=$(getenv CONTAINER_PREFIX); PREFIX=${PREFIX:-digital-avatar}
 BIND=$(getenv BIND_HOST); BIND=${BIND:-0.0.0.0}; [ "$BIND" != "localhost" ] || BIND=127.0.0.1
 HOST=127.0.0.1; case "$BIND" in 0.0.0.0|'::'|'*') ;; *) HOST=$BIND ;; esac      # 从宿主机访问容器端口用的地址
+IMAGE_PROBE="${PREFIX}-release-probe"     # 读一个镜像的内容时临时建的容器（不运行，读完就删）
 PORT_CONTROL=$(getenv CONTROL_PORT); PORT_CONTROL=${PORT_CONTROL:-42617}
 PORT_DEV_WEB=$(getenv APP_FRONTEND_PORT); PORT_DEV_WEB=${PORT_DEV_WEB:-53781}
 PORT_DEV_API=$(getenv APP_BACKEND_PORT); PORT_DEV_API=${PORT_DEV_API:-53783}
@@ -85,7 +96,7 @@ PORT_PROD=$(getenv APP_PROD_PORT); PORT_PROD=${PORT_PROD:-53780}
 image_of() { printf '%s-%s' "$PROJECT" "$1"; }                 # compose 给这个服务的镜像起的名字
 short() { printf '%s' "${1#sha256:}" | cut -c1-12; }
 running_cid() { dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1; }              # 正在运行的容器 ID；没有在运行时为空
-running_id() { local cid; cid=$(running_cid "$1"); [ -n "$cid" ] && dc inspect --format '{{.Image}}' "$cid" || true; }   # 它用的镜像 ID
+running_id() { local cid; cid=$(running_cid "$1"); running_manifest "$cid"; }     # 它正在运行的镜像内容（平台清单的摘要）
 
 # compose：始终显式给项目名（不依赖目录名）。$1 是 compose 文件所在的目录：发布时是导出的快照，其余时候是安装目录
 compose() {
@@ -151,6 +162,7 @@ wait_until_idle() {
 
 # 这一次自己建的临时资源，退出时一律清掉（只按记下来的确切名字删）
 ID='' STATE='' KEEP_CANDIDATE=0 RELEASE_OK=0 BUSY_REASON='' PROD_PAGE_BEFORE=0
+SWITCHED=()               # switch_images 里：这次已经（或正在）按新镜像重建容器的服务。失败时给它们的候选镜像留 failed-<发布编号> 标签
 CLEAN=()
 remove_candidate_tags() {     # 只删这一次建的候选标签；镜像的其他标签、latest 和回滚点都不受影响
     [ -n "$ID" ] || return 0
@@ -159,6 +171,7 @@ remove_candidate_tags() {     # 只删这一次建的候选标签；镜像的其
 }
 cleanup_temp() {     # 清掉这一次自己建的临时容器、临时数据卷和临时文件（只按记下来的确切名字删）。健康检查之后就可以清
     local c
+    dc rm -f "$IMAGE_PROBE" >/dev/null 2>&1 || true
     for c in ${CLEAN[@]+"${CLEAN[@]}"}; do eval "$c" >/dev/null 2>&1 || true; done
     CLEAN=()
 }
@@ -172,12 +185,17 @@ show_status() {
     local svc cid id tags d
     echo "项目 $PROJECT     安装目录 $ROOT"
     echo
-    printf '  %-9s %-8s %-13s %s\n' "服务" "状态" "镜像" "这个镜像的标签"
+    printf '  %-9s %-8s %-13s %s\n' "服务" "状态" "镜像内容" "内容相同的镜像的标签"
     for svc in $SERVICES; do
         cid=$(running_cid "$svc")
         if [ -n "$cid" ]; then
-            id=$(dc inspect --format '{{.Image}}' "$cid")
-            tags=$(dc image inspect --format '{{join .RepoTags " "}}' "$id" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$(image_of "$svc")://p" | sort | tr '\n' ' ')
+            id=$(running_id "$svc"); tags=''
+            # 标签从一份内容相同、现在还存在的镜像上读：容器创建时用的那个镜像可能已经被清理，标签挪到了重新构建出来的新镜像上
+            d=$(rollback_source "$(image_of "$svc")" "$cid" "$id")
+            if [ -n "$d" ]; then
+                tags=$(dc image inspect --format '{{join .RepoTags " "}}' "$d" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$(image_of "$svc")://p" | sort | tr '\n' ' ' || true)
+            fi
+            [ -n "$tags" ] || tags='（没有指向这个内容的标签）'
             printf '  %-9s %-8s %-13s %s\n' "$svc" "运行中" "$(short "$id")" "$tags"
         else
             printf '  %-9s %-8s %-13s %s\n' "$svc" "没有在运行" "-" "-"
@@ -216,13 +234,16 @@ show_status() {
 # $1=发布编号  $2=rollback 或 candidate  $3=compose 文件所在的目录。三个服务都在用指定的镜像运行时返回 0
 switch_images() {
     local id=$1 kind=$2 ctx=$3 svc want have
+    SWITCHED=()
     for svc in $SERVICES; do
         dc tag "$(image_of "$svc"):$kind-$id" "$(image_of "$svc"):latest" || { warn "给 $(image_of "$svc") 打 latest 标签失败"; return 1; }
     done
     for svc in app-dev control app-prod; do
-        want=$(dc image inspect --format '{{.Id}}' "$(image_of "$svc"):$kind-$id")
+        want=$(image_manifest "$(image_of "$svc"):$kind-$id")
+        [ -n "$want" ] || { warn "读不到镜像 $(image_of "$svc"):$kind-$id 的内容（镜像不存在，或者是给别的 CPU 架构构建的）"; return 1; }
         if [ "${WAS_RUNNING[$svc]:-0}" != 1 ]; then info "$svc 发布之前没有在运行，保持停止（latest 已经换成 $(short "$want")）"; continue; fi
         local before; before=$(running_cid "$svc")
+        SWITCHED+=("$svc")     # 从这里起这个服务算“动过了”：就算下面的 up 没有成功，失败时也要按它的候选镜像留标签、回到回滚点
         if ! compose "$ctx" up -d --no-build "$svc" > "$STATE/up-$svc.$kind.log" 2>&1; then tail -20 "$STATE/up-$svc.$kind.log" >&2; return 1; fi
         if [ -n "$before" ] && [ "$(running_cid "$svc")" = "$before" ]; then info "${PREFIX}-${svc}：镜像没有变化，不重建"
         else say "重建 ${PREFIX}-${svc}"; fi
@@ -323,7 +344,7 @@ write_record() { printf 'REL_ID=%s\nREL_RESULT=%s\nREL_COMMIT=%s\nREL_IMAGES=%s\
 
 # -------------------------------------------------------------------------------------------------
 do_release() {
-    local REV='' YES=0 SKIP_APP=0 CONTROL_IMAGE='' APP_IMAGE='' USE_IMAGES=0 IGNORE_BUSY=0
+    local REV='' GIVEN_COMMIT='' YES=0 SKIP_APP=0 CONTROL_IMAGE='' APP_IMAGE='' USE_IMAGES=0 IGNORE_BUSY=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --images) USE_IMAGES=1; shift; [ $# -ge 2 ] || die "--images 后面要给两个镜像：control 镜像、app 镜像"; CONTROL_IMAGE=$1; APP_IMAGE=$2; shift 2 ;;
@@ -331,11 +352,13 @@ do_release() {
             --skip-app-check) SKIP_APP=1; shift ;;
             --keep-candidate) KEEP_CANDIDATE=1; shift ;;
             --ignore-running-tasks) IGNORE_BUSY=1; shift ;;
+            --commit) shift; [ $# -ge 1 ] || die "--commit 后面要给一个提交号：--images <control 镜像> <app 镜像> --commit <提交号>"; GIVEN_COMMIT=$1; shift ;;
             -h|--help) usage; exit 0 ;;
             -*) die "未知参数: $1（--help 查看用法）" ;;
             *) [ -z "$REV" ] || die "只能给一个提交：已经给了 $REV，又出现 $1"; REV=$1; shift ;;
         esac
     done
+    [ "$USE_IMAGES" = 1 ] || [ -z "$GIVEN_COMMIT" ] || die "--commit 只和 --images 一起用：按提交发布（bash deploy/release.sh <提交号>）时提交号本来就记在发布记录里"
     if [ "$USE_IMAGES" = 0 ] && [ -z "$REV" ]; then die "要发布哪个提交？用法: bash deploy/release.sh <提交号>（--help 查看全部用法）"; fi
     IDLE_WAIT=${DEVFORGE_IDLE_WAIT:-600}
     [[ "$IDLE_WAIT" =~ ^[0-9]+$ ]] || die "DEVFORGE_IDLE_WAIT 要是秒数（现在是：$IDLE_WAIT）"
@@ -344,7 +367,10 @@ do_release() {
     dc ps -q >/dev/null 2>&1 || die "Docker 不可用（或当前用户没有权限）"
     dc compose version >/dev/null 2>&1 || die "没有 Docker Compose 插件"
 
-    local COMMIT='' CTX="$ROOT" svc avail start status want have answer healthy cur
+    local COMMIT='' CTX="$ROOT" svc avail start status want have answer healthy cur rel
+    # --commit 给的提交号要真的存在：在任何东西被改名之前就核对
+    [ -z "$GIVEN_COMMIT" ] || COMMIT=$(git -C "$SOURCE_REPO" rev-parse --verify --quiet "$GIVEN_COMMIT^{commit}" 2>/dev/null) \
+        || die "在 $SOURCE_REPO 里找不到提交：$GIVEN_COMMIT（--commit 要给这个仓库里有的提交号、分支名或 HEAD）。没有做任何改动"
     ID=$(date +%Y%m%d-%H%M%S)
     STATE="$RUN_DIR/$ID"
     [ ! -e "$STATE" ] || die "发布编号 $ID 已经存在：请过一秒再试"
@@ -354,7 +380,7 @@ do_release() {
     declare -A BEFORE=() WAS_RUNNING=() CANDIDATE=()
     for svc in $SERVICES; do
         BEFORE[$svc]=$(running_id "$svc")
-        if [ -n "${BEFORE[$svc]}" ]; then WAS_RUNNING[$svc]=1; else WAS_RUNNING[$svc]=0; BEFORE[$svc]=$(dc image inspect --format '{{.Id}}' "$(image_of "$svc"):latest" 2>/dev/null || true); fi
+        if [ -n "${BEFORE[$svc]}" ]; then WAS_RUNNING[$svc]=1; else WAS_RUNNING[$svc]=0; BEFORE[$svc]=$(image_manifest "$(image_of "$svc"):latest"); fi
         [ -n "${BEFORE[$svc]}" ] || die "找不到 $(image_of "$svc") 的镜像（既没有在运行，也没有标着 latest）：这个目录还没有安装过 DevForge？请先用 bash install.sh"
     done
 
@@ -363,7 +389,7 @@ do_release() {
     echo "----------------------------------------------------------------------"
     info "安装目录   $ROOT（这里的文件不会被改动）"
     info "项目       $PROJECT（容器 ${PREFIX}-control / -app-dev / -app-prod）"
-    if [ "$USE_IMAGES" = 1 ]; then info "候选镜像   control: $CONTROL_IMAGE；app: $APP_IMAGE（不构建）"
+    if [ "$USE_IMAGES" = 1 ]; then info "候选镜像   control: $CONTROL_IMAGE；app: $APP_IMAGE（不构建）${COMMIT:+；按提交 ${COMMIT:0:12} 记入发布记录}"
     else info "要发布     $REV（来自 $SOURCE_REPO，只用已经提交的内容）"; fi
     for svc in $SERVICES; do info "现在的 $svc：镜像 $(short "${BEFORE[$svc]}")，$([ "${WAS_RUNNING[$svc]}" = 1 ] && echo 正在运行 || echo 没有在运行)"; done
     echo
@@ -378,9 +404,15 @@ do_release() {
         dc image inspect "$APP_IMAGE" >/dev/null 2>&1 || die "找不到 app 镜像：$APP_IMAGE"
         for svc in $SERVICES; do
             if [ "$svc" = control ]; then dc tag "$CONTROL_IMAGE" "$(image_of "$svc"):candidate-$ID"; else dc tag "$APP_IMAGE" "$(image_of "$svc"):candidate-$ID"; fi
-            CANDIDATE[$svc]=$(dc image inspect --format '{{.Id}}' "$(image_of "$svc"):candidate-$ID")
+            CANDIDATE[$svc]=$(image_manifest "$(image_of "$svc"):candidate-$ID")
         done
+        for svc in $SERVICES; do [ -n "${CANDIDATE[$svc]}" ] || die "读不到镜像 $(image_of "$svc"):candidate-$ID 的内容（镜像不存在，或者是给别的 CPU 架构构建的）。没有做任何改动"; done
         ok "使用已有的镜像作为候选：control $(short "${CANDIDATE[control]}")，app-dev / app-prod $(short "${CANDIDATE[app-dev]}")"
+        # 没给 --commit：两个镜像带的是同一次发布留下的 candidate-<编号> / release-<编号> 标签时，沿用那次发布记下的提交（判断在 release-lib.sh）
+        if [ -z "$COMMIT" ]; then
+            COMMIT=$(recorded_commit_for_images "$RUN_DIR" "$CONTROL_IMAGE" "$APP_IMAGE") || true
+            [ -z "$COMMIT" ] || { rel=${CONTROL_IMAGE##*:}; info "这组镜像带的是发布 ${rel#*-} 的标签（${rel}）：按那次的发布记录，它们构建自提交 ${COMMIT:0:12}"; }
+        fi
     else
         COMMIT=$(git -C "$SOURCE_REPO" rev-parse --verify --quiet "$REV^{commit}" 2>/dev/null) || die "在 $SOURCE_REPO 里找不到提交：$REV"
         avail=$(df -Pm "$ROOT" | awk 'NR==2{print $4}')
@@ -417,7 +449,7 @@ EOF
         dc tag "$(image_of app-dev):candidate-$ID" "$(image_of app-prod):candidate-$ID"
         cache_now=$(dc system df --format '{{.Type}}:{{.Size}}' 2>/dev/null | sed -n 's/^Build Cache://p' | head -n1 || true)
         [ -z "$cache_now" ] || info "Docker 的构建缓存现在占 $cache_now（每次构建都会留下一些；磁盘紧张时可以用 docker builder prune 清理，不影响已经构建好的镜像）"
-        for svc in $SERVICES; do CANDIDATE[$svc]=$(dc image inspect --format '{{.Id}}' "$(image_of "$svc"):candidate-$ID"); done
+        for svc in $SERVICES; do CANDIDATE[$svc]=$(image_manifest "$(image_of "$svc"):candidate-$ID"); done
     fi
 
     # ---- 3：健康检查 ------------------------------------------------------------------------------------------------
@@ -438,7 +470,12 @@ EOF
 
     # ---- 4：回滚点 --------------------------------------------------------------------------------------------------
     say "4/5 给线上正在使用的镜像打回滚点（rollback-$ID）"
-    for svc in $SERVICES; do dc tag "${BEFORE[$svc]}" "$(image_of "$svc"):rollback-$ID"; done
+    for svc in $SERVICES; do
+        # BEFORE 里记的是内容。打标签要一份现在还存在的镜像：容器创建时用的那个，或者同一个仓库里内容相同的那个
+        src=$(rollback_source "$(image_of "$svc")" "$(running_cid "$svc")" "${BEFORE[$svc]}")
+        [ -n "$src" ] || die "找不到线上正在运行的 $(image_of "$svc") 现存的镜像（内容 $(short "${BEFORE[$svc]}")）：这个镜像的所有标签都被去掉了、只剩容器还在运行，没法给它打回滚点。所以没有切换，线上没有任何变化。先给它补一个标签再发布：docker tag <那个镜像> $(image_of "$svc"):rollback-manual"
+        dc tag "$src" "$(image_of "$svc"):rollback-$ID"
+    done
     # 发布之前的版本是哪个提交（上一次发布的记录；回退过、或是用现成镜像发布的就不知道，记成 -）。回滚时据此恢复 CURRENT
     local prev_commit; prev_commit=$(awk 'NR==1 && $1 != "-" { print $1 }' "$RUN_DIR/CURRENT" 2>/dev/null || true)
     # 服务名里的“-”换成“_”才能当变量名（app-dev → BEFORE_app_dev）
@@ -465,8 +502,9 @@ EOF
     if [ "${WAS_RUNNING[app-prod]:-0}" = 1 ]; then PROD_PAGE_BEFORE=1; page_ok "$HOST:$PORT_PROD" || PROD_PAGE_BEFORE=0; fi
     if ! switch_images "$ID" candidate "$CTX"; then
         warn "切换之后没有通过检查：回到回滚点 rollback-$ID"
-        # 已经换成候选镜像的服务，给它留一个 failed-<发布编号> 标签，方便排查
-        for svc in $SERVICES; do cur=$(running_id "$svc"); [ -n "$cur" ] && [ "$cur" = "${CANDIDATE[$svc]}" ] && dc tag "$cur" "$(image_of "$svc"):failed-$ID"; done
+        # 切换已经动过的服务（app-dev 起了、控制台没起来时是这两个），给它们没发成的候选镜像各留一个 failed-<发布编号> 标签，方便排查。
+        # 按发布时记下的 SWITCHED 和候选标签来打，不看容器现在的状态：起不来的容器多半在反复重启，docker ps 里列不出来
+        for svc in ${SWITCHED[@]+"${SWITCHED[@]}"}; do dc tag "$(image_of "$svc"):candidate-$ID" "$(image_of "$svc"):failed-$ID" 2>/dev/null || true; done
         # 回滚按安装目录里现在的 docker-compose.yml 重建容器（不是这次发布的提交里那一份）
         if switch_images "$ID" rollback "$ROOT"; then
             write_record "$ID" "switched-then-rolled-back" "$COMMIT"
@@ -488,7 +526,8 @@ EOF
     echo " 发布成功   $ID"
     echo "----------------------------------------------------------------------"
     for svc in $SERVICES; do info "$svc：$(short "${BEFORE[$svc]}") → $(short "${CANDIDATE[$svc]}")"; done
-    [ -z "$COMMIT" ] || info "部署的提交：$COMMIT"
+    if [ -n "$COMMIT" ]; then info "部署的提交：$COMMIT"
+    else info "这次发布没有记下提交号（用 --images 发布时可以加 --commit <提交号>）：之后在这个目录里执行 install.sh 要加 --allow-other-commit"; fi
     info "安装目录里的文件没有改动"
     # 安装目录里检出的提交不包含这次发布的提交时提醒一句：那个目录里的 install.sh 如果是没有防降级检查的旧版本，
     # 以后在那里执行它，会按旧检出重新构建，把线上换回旧版本
@@ -505,7 +544,7 @@ do_rollback() {
     local RID=${1:?用法: bash deploy/release.sh rollback <发布编号>（已有的发布编号见 bash deploy/release.sh status）}
     [ -f "$RUN_DIR/$RID/before.env" ] || die "找不到发布 $RID 的记录（$RUN_DIR/$RID/before.env）。已有的发布编号见 bash deploy/release.sh status"
     dc ps -q >/dev/null 2>&1 || die "Docker 不可用（或当前用户没有权限）"
-    local svc want bad=0 cur name
+    local svc want bad=0 cur name src
     # 只有切换过线上的发布才能回滚。没有通过健康检查、或者因为控制台忙而没有切换的发布，线上本来就是发布之前的版本，
     # 再“回滚”只会把三个容器白重启一遍
     RESULT_OF=$(sed -n 's/^REL_RESULT=//p' "$RUN_DIR/$RID/release.env" 2>/dev/null || true)
@@ -515,7 +554,8 @@ do_rollback() {
     . "$RUN_DIR/$RID/before.env"
     for svc in $SERVICES; do name="BEFORE_$(printf '%s' "$svc" | tr '-' '_')"; BEFORE[$svc]=${!name:-}; done
     for svc in $SERVICES; do
-        want=$(dc image inspect --format '{{.Id}}' "$(image_of "$svc"):rollback-$RID" 2>/dev/null) || { warn "回滚点 $(image_of "$svc"):rollback-$RID 已经不存在"; bad=1; continue; }
+        want=$(image_manifest "$(image_of "$svc"):rollback-$RID")
+        [ -n "$want" ] || { warn "回滚点 $(image_of "$svc"):rollback-$RID 已经不存在"; bad=1; continue; }
         [ "$want" = "${BEFORE[$svc]:-}" ] || { warn "回滚点 rollback-$RID 指向的镜像（$(short "$want")）与这次发布记录的不一致（$(short "${BEFORE[$svc]:-无}")）"; bad=1; }
     done
     [ "$bad" = 0 ] || die "回滚点不完整，没有做任何改动"
@@ -523,7 +563,12 @@ do_rollback() {
     # 回滚之前正在运行的镜像也留一个回滚点（rollback-<这次的编号>）
     for svc in $SERVICES; do
         cur=$(running_id "$svc")
-        if [ -n "$cur" ]; then WAS_RUNNING[$svc]=1; dc tag "$cur" "$(image_of "$svc"):rollback-$ID"; else WAS_RUNNING[$svc]=0; fi
+        if [ -n "$cur" ]; then
+            WAS_RUNNING[$svc]=1
+            src=$(rollback_source "$(image_of "$svc")" "$(running_cid "$svc")" "$cur")
+            if [ -n "$src" ]; then dc tag "$src" "$(image_of "$svc"):rollback-$ID"
+            else warn "线上正在运行的 $(image_of "$svc") 已经没有现存的镜像可以打标签（内容 $(short "$cur")）：回滚之后没法用 rollback $ID 直接回到现在这个版本"; fi
+        else WAS_RUNNING[$svc]=0; fi
     done
     # 回滚是用来紧急恢复的：控制台里有任务在执行也照做（不等人），但先说清楚这些任务会被打断
     if api_login; then

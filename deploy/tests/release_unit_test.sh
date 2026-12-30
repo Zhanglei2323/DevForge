@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  deploy/bin/release-lib.sh 的单元测试（TASK-12）。纯字符串判断，不需要 Docker、不联网、不读写任何实例。
-#  被测的两个函数是 deploy/release.sh 里两处安全判断的核心：
-#    control_busy_reason  切换之前“控制台里有没有不能被打断的事”（有 AI 任务在执行就不切换）
-#    prod_entry_problem   候选应用镜像的生产入口是不是正常启动的
+#  deploy/bin/release-lib.sh 的单元测试（TASK-12）。纯字符串判断，不需要 Docker、不联网、不读写任何实例（需要 git）。
+#  被测的是 deploy/release.sh 和 install.sh 里几处安全判断的核心：
+#    control_busy_reason          切换之前“控制台里有没有不能被打断的事”（有 AI 任务在执行就不切换）
+#    prod_entry_problem           候选应用镜像的生产入口是不是正常启动的
+#    recorded_commit_for_images   用现成镜像发布时，这组镜像是从哪个提交构建的
+#    install_refusal（install.sh）  在一个安装目录里重新构建会不会把线上换回旧版本
+#    image-id.sh 的三个函数        线上正在运行的是哪个镜像（按内容，即平台清单的摘要）、给回滚点标签找一份现存的镜像；用一个假的 docker 测
 #  用法：bash deploy/tests/release_unit_test.sh        退出码 = 失败数
 # =============================================================================
 set -uo pipefail
-. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/bin/release-lib.sh"
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$HERE/../bin/release-lib.sh"
 
 PASS=0 FAIL=0
 t() {     # $1=名称 $2=期望 $3=实际
@@ -75,6 +79,192 @@ t '生产入口：构建失败，但以生产模式启动了（以后改成沿�
 [启动] 应用后端 - 生产模式 (Port 3001)...")"
 t '生产入口：只有“开发模式”' '没有以生产模式启动' "$(prod_entry_problem '[启动] 应用后端 - 开发模式 (Port 3001)...')"
 t '生产入口：没有日志' '没有以生产模式启动' "$(prod_entry_problem '')"
+
+# ---- recorded_commit_for_images ------------------------------------------------------------------------------------------
+# 只读发布记录目录里的 <发布编号>/release.env（deploy/release.sh 的 write_record 写的），不碰 Docker
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+REC="$TMP/releases"; mkdir -p "$REC/20270101-000001" "$REC/20270101-000002" "$REC/20270101-000003" "$REC/20270101-000004" "$REC/20270101-000005"
+printf 'REL_ID=20270101-000001\nREL_RESULT=not-switched-busy\nREL_COMMIT=aaaa111122223333\nREL_IMAGES=\n' > "$REC/20270101-000001/release.env"    # 控制台忙、没切换，候选镜像留着
+printf 'REL_ID=20270101-000002\nREL_RESULT=switched\nREL_COMMIT=bbbb333344445555\nREL_IMAGES=abc/def\n' > "$REC/20270101-000002/release.env"    # 发布成功
+printf 'REL_ID=20270101-000003\nREL_RESULT=switched\nREL_COMMIT=\nREL_IMAGES=abc/def\n' > "$REC/20270101-000003/release.env"            # 用现成镜像发布的：没有提交号
+printf 'REL_ID=20270101-000004\nREL_RESULT=switched\nREL_COMMIT=-\nREL_IMAGES=abc/def\n' > "$REC/20270101-000004/release.env"
+: > "$REC/20270101-000005/release.env"                                                                                                        # 记录是空的（写到一半）
+t '镜像提交：控制台忙时留下的候选镜像（candidate-<编号>）：沿用那次发布的提交' 'aaaa111122223333' "$(recorded_commit_for_images "$REC" 'devforge-control:candidate-20270101-000001' 'devforge-app-dev:candidate-20270101-000001')"
+t '镜像提交：发布成功的那组镜像（release-<编号>）' 'bbbb333344445555' "$(recorded_commit_for_images "$REC" 'devforge-control:release-20270101-000002' 'devforge-app-prod:release-20270101-000002')"
+t '镜像提交：仓库地址带端口时取到的仍是标签' 'aaaa111122223333' "$(recorded_commit_for_images "$REC" 'registry.example:5000/devforge-control:candidate-20270101-000001' 'registry.example:5000/devforge-app-dev:candidate-20270101-000001')"
+t '镜像提交：control 和 app 来自不同的发布：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:candidate-20270101-000001' 'devforge-app-dev:release-20270101-000002')"
+t '镜像提交：一个带发布标签、一个是 latest：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:candidate-20270101-000001' 'devforge-app-dev:latest')"
+t '镜像提交：两个都是 latest（自己构建的镜像）：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:latest' 'devforge-app-dev:latest')"
+t '镜像提交：按镜像 ID 给的：不确定' '' "$(recorded_commit_for_images "$REC" '6e3e0ab63b17' '06fea81a15d3')"
+t '镜像提交：按摘要给的（sha256:… 里也有冒号）：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control@sha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff' 'devforge-app-dev@sha256:1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff')"
+t '镜像提交：标签只是长得像（candidates-…）：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:candidates-20270101-000001' 'devforge-app-dev:candidates-20270101-000001')"
+t '镜像提交：那次发布的记录里没有提交号（用现成镜像发布的）：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:release-20270101-000003' 'devforge-app-dev:release-20270101-000003')"
+t '镜像提交：记录里的提交号是“-”：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:release-20270101-000004' 'devforge-app-dev:release-20270101-000004')"
+t '镜像提交：记录文件是空的：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:release-20270101-000005' 'devforge-app-dev:release-20270101-000005')"
+t '镜像提交：那次发布的记录目录已经不在了：不确定' '' "$(recorded_commit_for_images "$REC" 'devforge-control:candidate-20270101-999999' 'devforge-app-dev:candidate-20270101-999999')"
+t '镜像提交：没有传参数：不确定，也不报错' '' "$(recorded_commit_for_images)"
+# 确定不了时函数必须以 0 退出：调用方在 set -e 下用命令替换取值，非 0 会让发布直接中断。每一条“不确定”的出口都查一遍
+rc_images() { local rc; recorded_commit_for_images "$@" >/dev/null; rc=$?; printf '%s' "$rc"; }
+t '镜像提交：退出码（两个都是 latest）' 0 "$(rc_images "$REC" 'x:latest' 'y:latest')"
+t '镜像提交：退出码（两个镜像来自不同的发布）' 0 "$(rc_images "$REC" 'c:candidate-20270101-000001' 'a:release-20270101-000002')"
+t '镜像提交：退出码（记录目录已经不在了）' 0 "$(rc_images "$REC" 'c:candidate-20270101-999999' 'a:candidate-20270101-999999')"
+t '镜像提交：退出码（记录里没有提交号）' 0 "$(rc_images "$REC" 'c:release-20270101-000003' 'a:release-20270101-000003')"
+t '镜像提交：退出码（能确定）' 0 "$(rc_images "$REC" 'c:candidate-20270101-000001' 'a:candidate-20270101-000001')"
+t '镜像提交：退出码（没有参数）' 0 "$(rc_images)"
+
+# ---- install.sh 的防降级检查 ---------------------------------------------------------------------------------------------
+# install.sh 的 install_refusal 写在 install.sh 里面（不放进 deploy/bin/，见那边的说明）。这里把这个函数原样取出来执行：
+# 取的是真实文件里的定义，不是复制一份。它只用 git
+INSTALL_SH="$(cd "$HERE/../.." && pwd)/install.sh"
+[ -f "$INSTALL_SH" ] || { echo "找不到 install.sh：$INSTALL_SH" >&2; exit 2; }
+eval "$(sed -n '/^install_refusal() {/,/^}/p' "$INSTALL_SH")"
+type install_refusal >/dev/null 2>&1 || { echo "没能从 install.sh 里取出 install_refusal 函数" >&2; exit 2; }
+grep -q 'REFUSAL=$(install_refusal "$ROOT")' "$INSTALL_SH" || { echo "install.sh 没有调用 install_refusal（检查没有接到构建之前）" >&2; exit 2; }
+GIT="git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false"
+REPO="$TMP/repo"; mkdir "$REPO"
+G() { $GIT -C "$REPO" "$@"; }
+# 提交 a → b（分支 main）→ c（分支 new，从 b 分出来）：b 是 c 的父提交
+G init -q -b main; echo 1 > "$REPO/f"; G add f; G commit -qm a
+echo 2 > "$REPO/f"; G commit -qam b; OLD=$(G rev-parse HEAD)
+G checkout -q -b new; echo 3 > "$REPO/f"; G commit -qam c; NEW=$(G rev-parse HEAD)
+mkdir -p "$REPO/deploy/.run/releases"
+current() { printf '%s\n' "$*" > "$REPO/deploy/.run/releases/CURRENT"; }
+checkout() { G checkout -q "$1"; }
+checkout main
+t '防降级：还没有用 release.sh 发布过（没有 CURRENT）：可以直接构建' '' "$(install_refusal "$REPO")"
+current "$OLD 20270101-000001"
+t '防降级：检出包含最近一次发布的提交（同一个提交）' '' "$(install_refusal "$REPO")"
+checkout new
+t '防降级：检出在发布的提交之后（包含它）' '' "$(install_refusal "$REPO")"
+current "$OLD 20270101-000001 后面还有别的字段"
+t '防降级：CURRENT 后面多出的字段不影响' '' "$(install_refusal "$REPO")"
+current "$NEW 20270101-000002"
+checkout main
+t '防降级：检出停在发布的提交之前：拒绝，说清楚两个提交' "这个目录检出的提交是 ${OLD:0:12}，它不包含线上最近一次发布（20270101-000002）部署的提交 ${NEW:0:12}，在这里重新构建会把线上换回 ${OLD:0:12}。" "$(install_refusal "$REPO")"
+current "- 20270101-000003"
+t '防降级：记录里没有提交号（用现成镜像发布的，或一次回滚）：拒绝' '不知道线上最近一次发布（20270101-000003）部署的是哪个提交：发布记录里没有提交号（那一次是用现成镜像发布的，或者是一次回滚），没法判断在这里重新构建会不会把线上换回旧版本。' "$(install_refusal "$REPO")"
+: > "$REPO/deploy/.run/releases/CURRENT"
+t '防降级：CURRENT 是空文件：拒绝' '不知道线上最近一次发布（编号没有记下）部署的是哪个提交：发布记录里没有提交号（那一次是用现成镜像发布的，或者是一次回滚），没法判断在这里重新构建会不会把线上换回旧版本。' "$(install_refusal "$REPO")"
+GONE=1234567890abcdef1234567890abcdef12345678        # 这个仓库里没有的提交（不用全 0：git 把全 0 的对象名当成合法的写法）
+current "$GONE 20270101-000004"
+t '防降级：记下的提交在本地找不到：按“不包含”拒绝' "这个目录检出的提交是 ${OLD:0:12}，它不包含线上最近一次发布（20270101-000004）部署的提交 ${GONE:0:12}，在这里重新构建会把线上换回 ${OLD:0:12}。" "$(install_refusal "$REPO")"
+current "not-a-commit 20270101-000006"
+t '防降级：记下的提交号不是合法的提交写法（记录被改坏）：同样按“不包含”拒绝' "这个目录检出的提交是 ${OLD:0:12}，它不包含线上最近一次发布（20270101-000006）部署的提交 not-a-commit，在这里重新构建会把线上换回 ${OLD:0:12}。" "$(install_refusal "$REPO")"
+rm "$REPO/deploy/.run/releases/CURRENT"
+t '防降级：CURRENT 被删掉之后：可以直接构建' '' "$(install_refusal "$REPO")"
+PLAIN="$TMP/plain"; mkdir -p "$PLAIN/deploy/.run/releases"; current "$NEW 20270101-000005"; cp "$REPO/deploy/.run/releases/CURRENT" "$PLAIN/deploy/.run/releases/CURRENT"
+t '防降级：不是 Git 检出（解压的源码包）：没有提交号可比，可以直接构建' '' "$(install_refusal "$PLAIN")"
+t '防降级：目录不存在：不报错' '' "$(install_refusal "$TMP/no-such-dir")"
+# 各种情况下的退出码都是 0：原因靠输出传递，调用方（install.sh 在 set -e 下）不会被中断
+rc_guard() { local rc; install_refusal "$@" >/dev/null; rc=$?; printf '%s' "$rc"; }
+current "$NEW 20270101-000002"; checkout main
+t '防降级：退出码（拒绝：检出不包含发布的提交）' 0 "$(rc_guard "$REPO")"
+current "- 20270101-000003"
+t '防降级：退出码（拒绝：没有提交号）' 0 "$(rc_guard "$REPO")"
+rm "$REPO/deploy/.run/releases/CURRENT"
+t '防降级：退出码（可以直接构建）' 0 "$(rc_guard "$REPO")"
+t '防降级：退出码（不是 Git 检出）' 0 "$(rc_guard "$PLAIN")"
+t '防降级：退出码（目录不存在）' 0 "$(rc_guard "$TMP/no-such-dir")"
+
+# ---- deploy/bin/image-id.sh ----------------------------------------------------------------------------------------------
+# 用一个假的 docker（函数 dc）模拟守护进程的几种应答：镜像存在 / 不存在、容器创建时用的那个镜像还在 / 已经被清理、
+# 旧版 Docker 没有平台清单信息。场景：线上容器运行的内容是 M_OLD，它是用镜像 IDX_C 创建的；后来同一份内容又被构建了一次
+# （IDX_T，标签挪到了它上面），IDX_C 被清理掉；仓库里还有一个内容不同的镜像 IDX_N 和一个没有标签的镜像 IDX_G
+. "$HERE/../bin/image-id.sh"
+IMAGE_PROBE=test-probe
+M_OLD=1111111111111111111111111111111111111111111111111111111111111111
+M_NEW=2222222222222222222222222222222222222222222222222222222222222222
+IDX_C=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+IDX_T=sha256:tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt
+IDX_N=sha256:nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn
+IDX_G=sha256:gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+declare -A REG=([$IDX_T]=$M_OLD [$IDX_N]=$M_NEW [$IDX_G]=$M_OLD [devforge-control:latest]=$M_OLD [devforge-control:cand]=$M_NEW)   # 镜像引用 → 内容
+declare -A IDX_OF=([$IDX_T]=$IDX_T [$IDX_N]=$IDX_N [$IDX_G]=$IDX_G [devforge-control:latest]=$IDX_T [devforge-control:cand]=$IDX_N)
+REG[weird:image]=''; IDX_OF[weird:image]=$IDX_N        # 镜像在，但它没有平台清单信息（只有镜像 ID）
+REG[broken:image]='x'; IDX_OF[broken:image]=$IDX_N       # 镜像在、临时容器建得起来，但 inspect 这个临时容器时出错
+# 假的守护进程的状态写在一个文件里：被测函数在命令替换的子进程里调用 dc，子进程里改的变量带不回来
+FAKE="$TMP/fake-docker-state"
+probe_ref() { cat "$FAKE"; }          # 临时容器正在用哪个镜像引用（空 = 没有临时容器）
+reset_fake() { : > "$FAKE"; EXIST="$IDX_T $IDX_N $IDX_G"; OLD_DOCKER=''; C_MF=$M_OLD; C_IDX=$IDX_C; CALLS=(); }
+# 按 docker inspect 的模板应答。平台清单的摘要只在不是旧版 Docker 时才有；模板里问到镜像 ID（{{.Image}}）时才输出镜像 ID
+answer() {     # $1=模板  $2=平台清单的摘要（带 sha256:，没有时是空的）  $3=镜像 ID
+    local has_idx=0; case "$1" in *'{{.Image}}'*) has_idx=1 ;; esac
+    if [ -n "$2" ]; then
+        if [ "$has_idx" = 0 ] || [[ "$1" == *'{{if .ImageManifestDescriptor}}'*'{{else}}{{.Image}}{{end}}'* ]]; then printf '%s\n' "$2"; return 0; fi
+    fi
+    if [ "$has_idx" = 1 ]; then printf '%s\n' "$3"; else printf '\n'; fi
+}
+dc() {
+    CALLS+=("$*")
+    local a; a=$1; shift
+    case "$a" in
+        rm)     : > "$FAKE" ;;
+        create) local ref; ref=${*: -1}; [ -n "${REG[$ref]+x}" ] || return 125; printf '%s' "$ref" > "$FAKE" ;;      # 镜像在不在（REG 里有没有这个引用）
+        inspect)
+            # dc inspect --format <模板> <对象>
+            local fmt=$2 obj=$3 ref
+            if [ "$obj" = "$IMAGE_PROBE" ]; then ref=$(probe_ref); [ -n "$ref" ] || return 1
+                [ "$ref" != broken:image ] || return 1
+                if [ -z "$OLD_DOCKER" ] && [ -n "${REG[$ref]}" ]; then answer "$fmt" "sha256:${REG[$ref]}" "${IDX_OF[$ref]}"; else answer "$fmt" '' "${IDX_OF[$ref]}"; fi
+            elif [ "$obj" = ctr1 ]; then
+                if [ -z "$OLD_DOCKER" ]; then answer "$fmt" "sha256:$C_MF" "$C_IDX"; else answer "$fmt" '' "$C_IDX"; fi
+            else return 1        # 没有这个容器
+            fi ;;
+        image)  [ "$1" = inspect ] || return 1; case " $EXIST " in *" $2 "*) return 0 ;; *) return 1 ;; esac ;;     # dc image inspect <镜像>
+        images) [ "$1" = --no-trunc ] || return 1; printf '%s %s\n' "$IDX_G" '<none>' "$IDX_T" 'devforge-control' "$IDX_N" 'devforge-control' ;;
+        *)      return 1 ;;
+    esac
+    return 0
+}
+rc_id() { local rc; "$@" >/dev/null; rc=$?; printf '%s' "$rc"; }
+reset_fake; out=$(image_manifest devforge-control:latest)
+t '镜像内容：读出平台清单的摘要（不带 sha256: 前缀）' "$M_OLD" "$out"
+t '镜像内容：读完之后临时容器已经删掉' '' "$(probe_ref)"
+reset_fake; out=$(image_manifest "$IDX_N")
+t '镜像内容：按镜像 ID 给的引用也行' "$M_NEW" "$out"
+reset_fake; out=$(image_manifest no-such:image)
+t '镜像内容：镜像不存在时什么都不输出' '' "$out"
+t '镜像内容：镜像不存在时也没有留下临时容器' '' "$(probe_ref)"
+t '镜像内容：没有给临时容器的名字时什么都不输出' '' "$(IMAGE_PROBE=''; image_manifest devforge-control:latest)"
+t '镜像内容：没有给镜像引用时什么都不输出' '' "$(image_manifest '')"
+reset_fake; out=$(image_manifest weird:image)
+t '镜像内容：这个镜像没有平台清单信息：退回用它的镜像 ID' "${IDX_N#sha256:}" "$out"
+reset_fake; out=$(image_manifest broken:image)
+t '镜像内容：临时容器建起来了，但读它的时候出错：什么都不输出' '' "$out"
+t '镜像内容：读临时容器出错时它也要删掉' '' "$(probe_ref)"
+reset_fake; OLD_DOCKER=1; out=$(image_manifest devforge-control:latest)
+t '镜像内容：旧版 Docker 没有平台清单信息，退回用镜像 ID' "${IDX_T#sha256:}" "$out"
+reset_fake
+t '容器内容：读出容器正在运行的平台清单的摘要' "$M_OLD" "$(running_manifest ctr1)"
+t '容器内容：容器 ID 是空的（这个服务没有在运行）' '' "$(running_manifest '')"
+t '容器内容：容器不存在' '' "$(running_manifest no-such-ctr)"
+reset_fake; OLD_DOCKER=1
+t '容器内容：旧版 Docker 退回用镜像 ID' "${IDX_C#sha256:}" "$(running_manifest ctr1)"
+
+reset_fake; EXIST="$IDX_C $IDX_T $IDX_N $IDX_G"
+# rollback_source 输出的是可以直接交给 docker tag 的镜像引用（带 sha256: 前缀）；另外两个函数输出的是不带前缀的摘要
+t '回滚点来源：容器创建时用的那个镜像还在：用它' "$IDX_C" "$(rollback_source devforge-control ctr1 "$M_OLD")"
+t '回滚点来源：这时不去仓库里逐个读镜像' '0' "$(reset_fake; EXIST="$IDX_C $IDX_T $IDX_N $IDX_G"; rollback_source devforge-control ctr1 "$M_OLD" >/dev/null; c=0; for x in "${CALLS[@]}"; do case "$x" in create*) c=$((c + 1)) ;; esac; done; echo "$c")"
+reset_fake
+t '回滚点来源：那个镜像已经被清理：在仓库的标签里按内容找到重新构建出来的那份' "$IDX_T" "$(rollback_source devforge-control ctr1 "$M_OLD")"
+reset_fake; rollback_source devforge-control ctr1 "$M_OLD" >/dev/null
+t '回滚点来源：找的过程中临时容器都删掉了' '' "$(probe_ref)"
+t '回滚点来源：找的过程中每建一个临时容器都有删掉它' '0' "$(reset_fake; rollback_source devforge-control ctr1 "$M_OLD" >/dev/null; bad=0; live=0; for x in "${CALLS[@]}"; do case "$x" in create*) live=$((live + 1)) ;; rm\ -f*) live=$((live - 1)) ;; esac; [ "$live" -ge 0 ] || bad=1; done; [ "$live" = 0 ] || bad=1; echo "$bad")"
+reset_fake
+t '回滚点来源：仓库里还排着一个没有标签、内容相同的镜像：不选它（<none> 的引用没法用来打标签）' "$IDX_T" "$(rollback_source devforge-control ctr1 "$M_OLD")"
+t '回滚点来源：仓库里没有内容相同的：什么都不输出' '' "$(rollback_source devforge-control ctr1 3333333333333333333333333333333333333333333333333333333333333333)"
+reset_fake
+t '回滚点来源：服务没有在运行（没有容器 ID）：直接在仓库的标签里找' "$IDX_T" "$(rollback_source devforge-control '' "$M_OLD")"
+t '回滚点来源：服务没有在运行、要的是另一份内容' "$IDX_N" "$(rollback_source devforge-control '' "$M_NEW")"
+t '回滚点来源：参数不全：什么都不输出' '' "$(rollback_source devforge-control ctr1 '')"
+reset_fake; OLD_DOCKER=1; EXIST="$IDX_N"
+t '回滚点来源：旧版 Docker 下按镜像 ID 比较' "$IDX_T" "$(rollback_source devforge-control ctr1 "${IDX_T#sha256:}")"
+
+# 三个函数在 set -e 下面也不能让调用方中断：判断不了时以 0 退出、输出为空
+reset_fake; ( set -e; x=$(image_manifest no-such:image); y=$(rollback_source devforge-control ctr1 "$M_NEW"); [ -z "$x" ] && [ "$y" = "$IDX_N" ] ); t '镜像内容 + 回滚点来源：set -e 下取值不中断' 0 "$?"
+reset_fake; image_manifest no-such:image >/dev/null; t '镜像内容：镜像不存在时退出码是 0' 0 "$?"
+reset_fake; rollback_source devforge-control ctr1 "$M_NEW" >/dev/null; t '回滚点来源：找不到时退出码是 0' 0 "$?"
+reset_fake; running_manifest no-such-ctr >/dev/null; t '容器内容：容器不存在时退出码是 0' 0 "$?"
 
 printf '\nRESULT pass=%d fail=%d\n' "$PASS" "$FAIL"
 exit "$FAIL"
