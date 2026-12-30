@@ -317,6 +317,14 @@ await section('整体回退', async () => {
       && planText.includes('撤销 1 个应用的登记') && planText.includes('旧看板') && planText.includes('补回 1 个应用的登记') && planText.includes('看板 B')
       && planText.includes('不参与回退的文件 2 个') && planText.includes('业务数据') && planText.includes('智创会话依赖') && planText.includes('回退前会先自动保存成一个提交') },
     `读取影响范围的请求=${w.plans.length} 次（提交号 ${w.plans[0]}，应为 ${commit}）；确认框=${step() ? '第 ' + step() + ' 步' : '没有出现'}；影响范围里的文字=${JSON.stringify(planText.slice(0, 160))}`);
+  // 确认框的遮罩不能带层级：.modal-backdrop 自带 z-[100]，放在确认框同一个容器里会盖在确认框上面 ——
+  // 按钮的中心点落在遮罩上，鼠标点“继续”“确认整体回退”都成了“点在外面”，确认框直接被关掉
+  // （TASK-12 在真实浏览器里用鼠标点过才发现。jsdom 不做布局、这种情况下 .click() 照样管用，所以只能核对结构）
+  const cover = dialog() ? dialog().firstElementChild : null;
+  const box = dialog() ? dialog().querySelector('.modal') : null;
+  note('整体回退/确认框的遮罩不带层级，确认框排在遮罩后面（否则按钮被遮罩盖住，鼠标点不到）',
+    { ok: !!cover && !!box && !/(^|\s)modal-backdrop(\s|$)/.test(cover.className) && !/(^|\s)z-/.test(cover.className) && cover.nextElementSibling === box },
+    `遮罩的类名=${JSON.stringify(cover ? cover.className : null)}；确认框紧跟在遮罩后面=${!!cover && cover.nextElementSibling === box}`);
   note('整体回退/第一步仍然说明这是影响全部应用的整体回退', { ok: t1.includes(hash) && t1.includes('整体回退') && t1.includes('会影响全部应用') && t1.includes('不支持只回退单个项目') && t1.includes('PROD')
       && t1.includes('恢复点') && t1.includes('新增的、受版本管理的文件会被移除') && t1.includes('业务数据、上传文件、密钥和配置保持现状') && w.checkouts.length === 0 },
     `提交号 ${hash}=${t1.includes(hash)}；"整体回退"=${t1.includes('整体回退')}、"会影响全部应用"=${t1.includes('会影响全部应用')}、"不支持只回退单个项目"=${t1.includes('不支持只回退单个项目')}、PROD=${t1.includes('PROD')}；此时发出的回退请求=${w.checkouts.length} 个`);

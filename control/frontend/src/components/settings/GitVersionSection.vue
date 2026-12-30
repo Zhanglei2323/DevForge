@@ -185,7 +185,10 @@
     <!-- ==================== 整体回退的双重确认 ==================== -->
     <Teleport to="body">
       <div v-if="rollback.step" data-testid="rollback-dialog" :data-step="rollback.step" class="fixed inset-0 z-[110] flex items-center justify-center p-4">
-        <div class="modal-backdrop" @click="closeRollback"></div>
+        <!-- 遮罩放在确认框同一个容器里，不能用 .modal-backdrop（它带 z-[100]）：那会盖在确认框上面，按钮点不到 ——
+             点“继续”“确认整体回退”都落在了遮罩上，确认框直接被关掉（TASK-12 在真实浏览器里用鼠标点过才发现；
+             与设置、删除应用、新建项目的对话框写法一致：遮罩不带层级，确认框排在它后面） -->
+        <div class="absolute inset-0 bg-black/60" @click="closeRollback"></div>
         <div class="modal w-full max-w-md animate-fade-in-up">
           <!-- 第一步：说明影响范围 -->
           <template v-if="rollback.step === 1">
