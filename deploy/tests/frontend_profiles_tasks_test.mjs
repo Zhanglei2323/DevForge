@@ -65,6 +65,8 @@ const PROVIDERS = [
   { key: 'anthropic', label: 'Anthropic 兼容接口', envBased: true, hasBaseUrl: true, hasProxy: false, fixedBaseUrl: '', defaultModel: 'claude-sonnet-4-20250514', hint: 'Anthropic 官方接口，以及兼容 Anthropic Messages 接口的网关 / 中转服务（可填自定义接口地址）', apiTestSupported: true },
   { key: 'qwen', label: '通义千问 Qwen', envBased: true, hasBaseUrl: false, hasProxy: false, fixedBaseUrl: 'https://coding.dashscope.aliyuncs.com/apps/anthropic', defaultModel: 'qwen3.5-plus', hint: '阿里云百炼的 Claude Code 兼容接口', apiTestSupported: true },
   { key: 'minimax', label: 'MiniMax', envBased: true, hasBaseUrl: false, hasProxy: false, fixedBaseUrl: 'https://api.minimaxi.com/anthropic', defaultModel: 'MiniMax-M2.5', hint: 'MiniMax 的 Claude Code 兼容接口', apiTestSupported: true },
+  { key: 'openai', label: 'OpenAI 兼容接口', envBased: true, hasBaseUrl: true, hasProxy: false, fixedBaseUrl: '', defaultModel: '', hint: 'OpenAI 官方接口，以及任何提供 /v1/chat/completions 的服务。接口地址填到 /v1 这一级。', apiTestSupported: true,
+    wire: 'openai', apiKeyOptional: true, baseUrlPlaceholder: 'https://api.openai.com/v1' },
   { key: 'zhipu', label: '智谱 GLM（官方安装脚本）', envBased: false, hasBaseUrl: false, hasProxy: false, fixedBaseUrl: '', defaultModel: '', hint: '通过官方安装脚本写入 CLI 全局配置，只有设为默认配置的那一份可用', apiTestSupported: false },
   { key: 'proxy', label: '代理模式（安装脚本）', envBased: false, hasBaseUrl: false, hasProxy: true, fixedBaseUrl: '', defaultModel: '', hint: '通过代理服务的安装脚本写入 CLI 全局配置，只有设为默认配置的那一份可用', apiTestSupported: true }
 ];
@@ -88,7 +90,8 @@ function newProfileState() {
     puts: [],        // 编辑配置的请求（路径 + 请求体）
     events: [],      // 其余写操作："方法 路径 [请求体]"
     failCreate: '',  // 非空时新增配置返回 400，错误信息取这个值
-    failCli: ''      // 非空时 pf-2 的 CLI 测试返回 429，错误信息取这个值
+    failCli: '',     // 非空时 pf-2 的 CLI 测试返回 429，错误信息取这个值
+    gatewayDown: false   // 为真时协议转换网关显示为没有在运行
   };
 }
 
@@ -97,7 +100,7 @@ const CLI_RESULT = { ok: true, category: 'ok', message: 'CLI 可用，已按这�
 
 function profilesReply(ctx, state) {
   const path = ctx.path;
-  if (path === '/api/model-profiles/meta') return json({ success: true, data: { providers: PROVIDERS } });
+  if (path === '/api/model-profiles/meta') return json({ success: true, data: { providers: PROVIDERS, openaiCompatGateway: { listening: !state.gatewayDown, loopbackOnly: true, port: 24731, lastError: '', stats: { requests: 0, inFlight: 0, errors: 0 } } } });
   if (path === '/api/model-profiles' && ctx.method === 'GET') return json({ success: true, data: state.profiles, defaultId: 'pf-1' });
   if (path === '/api/model-profiles' && ctx.method === 'POST') {
     state.posts.push(bodyOf(ctx));
@@ -284,6 +287,90 @@ await section('模型配置/新增', async () => {
   note('模型配置/保存失败时显示原因且表单不关闭', { ok: failed }, `服务端返回"请填写 API Key"时：${failed ? '界面显示"保存失败：请填写 API Key"，表单仍打开' : '没有显示失败原因，或表单被关闭了'}`);
   noProblems(pg, '模型配置/新增期间没有报错');
   pg.close();
+});
+
+// ================================================================ 模型配置：新增“OpenAI 兼容接口”（TASK-12 期间追加的提供方）
+await section('模型配置/新增 OpenAI 兼容接口', async () => {
+  const state = newProfileState();
+  const pg = await launch({ authenticated: true, reply: ctx => profilesReply(ctx, state) });
+  const d = pg.w.document;
+  if (!await openProfiles(d)) return note('模型配置/新增 OpenAI 兼容接口', { ok: false }, '没有打开模型配置界面，后面的步骤没有执行');
+  const root = () => sectionRoot(d);
+  const form = () => root().querySelector('[data-testid="profile-form"]');
+  const saveButton = () => [...form().querySelectorAll('button')].find(b => /^保存/.test(b.textContent.trim()));
+  const choose = async (key) => {
+    const select = form().querySelector('select[data-field="provider"]');
+    select.value = key;
+    select.dispatchEvent(new d.defaultView.Event('change', { bubbles: true }));
+    await flush();
+  };
+  clickText(root(), '新增配置');
+  await flush();
+  const listed = [...form().querySelectorAll('select[data-field="provider"] option')].filter(o => o.value).map(o => [o.value, o.textContent]);
+  type(pg, 'input[data-field="name"]', '本地模型');
+  await choose('openai');
+  const apiKeyLine = [...form().querySelectorAll('label')].map(l => l.textContent.replace(/\s+/g, ' ').trim()).find(t => /^API Key/.test(t));
+  const placeholder = form().querySelector('input[data-field="baseUrl"]')?.placeholder ?? null;
+  const modelPrefilled = form().querySelector('input[data-field="model"]')?.value;
+  const hint = form().textContent.includes('/v1/chat/completions');
+  note('模型配置/OpenAI 兼容接口出现在提供方清单里', { ok: listed.some(([value, text]) => value === 'openai' && text === 'OpenAI 兼容接口') && listed.length === 6 }, `清单：${listed.map(i => i[1]).join('、')}`);
+  note('模型配置/OpenAI 兼容接口：密钥可留空、接口地址有示例、模型要自己填',
+    { ok: !!apiKeyLine?.includes('可选') && placeholder === 'https://api.openai.com/v1' && modelPrefilled === '' && hint },
+    `API Key 一行=${JSON.stringify(apiKeyLine ?? null)}；接口地址输入框示例=${JSON.stringify(placeholder)}；模型预填=${JSON.stringify(modelPrefilled)}；说明里提到 /v1/chat/completions=${hint}`);
+
+  // 没填模型：提示还缺“模型名称”，不能保存
+  const needsModel = form().textContent.includes('模型名称') && saveButton().disabled;
+  type(pg, 'input[data-field="model"]', 'local-model');
+  type(pg, 'input[data-field="baseUrl"]', 'http://127.0.0.1:11434/v1');
+  await flush();
+  const canSaveWithoutKey = !saveButton().disabled && !form().textContent.includes('还需填写或修正');
+  const saved = clickText(root(), '保存');
+  await sleep(300);
+  const post = state.posts[state.posts.length - 1];
+  note('模型配置/OpenAI 兼容接口不填密钥也能保存',
+    { ok: needsModel && canSaveWithoutKey && saved && state.posts.length === 1 && post?.provider === 'openai' && post?.model === 'local-model' && post?.baseUrl === 'http://127.0.0.1:11434/v1' && !('apiKey' in post) },
+    `没填模型时提示缺“模型名称”且不能保存=${needsModel}；填了模型和地址后不填密钥可以保存=${canSaveWithoutKey}；新增请求的请求体=${JSON.stringify(post ?? null)}`);
+
+  // 网关在运行：选这个提供方时没有任何相关提示
+  clickText(root(), '新增配置');
+  await flush();
+  await choose('openai');
+  note('模型配置/OpenAI 兼容接口：网关在运行时不提示', { ok: !root().querySelector('[data-testid="openai-compat-gateway-down"]') }, '没有出现“协议转换服务没有在运行”的提示');
+  noProblems(pg, '模型配置/新增 OpenAI 兼容接口期间没有报错');
+  pg.close();
+
+  // 协议转换网关没有在运行（这个状态是打开设置时读取的）：选这个提供方时如实提示，选别的提供方不提示；恢复之后提示消失
+  const down = newProfileState();
+  down.gatewayDown = true;
+  const pg2 = await launch({ authenticated: true, reply: ctx => profilesReply(ctx, down) });
+  const d2 = pg2.w.document;
+  if (!await openProfiles(d2)) return note('模型配置/OpenAI 兼容接口：网关没有在运行时提示', { ok: false }, '没有打开模型配置界面，后面的步骤没有执行');
+  const root2 = sectionRoot(d2);
+  const form2 = () => root2.querySelector('[data-testid="profile-form"]');
+  const notice = () => root2.querySelector('[data-testid="openai-compat-gateway-down"]');
+  const choose2 = async (key) => {
+    const select = form2().querySelector('select[data-field="provider"]');
+    select.value = key;
+    select.dispatchEvent(new d2.defaultView.Event('change', { bubbles: true }));
+    await flush();
+  };
+  clickText(root2, '新增配置');
+  await flush();
+  await choose2('openai');
+  const shown = !!notice() && notice().textContent.includes('协议转换服务');
+  await choose2('anthropic');
+  const hidden = !notice();
+  await choose2('openai');
+  down.gatewayDown = false;                      // 控制服务重启之后网关恢复了
+  clickText(root2, '取消');
+  await flush();
+  clickText(root2, '新增配置');                  // 再打开表单：重新看一眼网关的状态
+  await flush();
+  await choose2('openai');
+  const recovered = !notice();
+  note('模型配置/OpenAI 兼容接口：网关没有在运行时提示', { ok: shown && hidden && recovered }, `选“OpenAI 兼容接口”时出现提示=${shown}；改选“Anthropic 兼容接口”后提示消失=${hidden}；网关恢复、再次打开表单后提示消失=${recovered}`);
+  noProblems(pg2, '模型配置/网关没有在运行时没有报错');
+  pg2.close();
 });
 
 // ================================================================ 模型配置：卡片上的操作

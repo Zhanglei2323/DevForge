@@ -20,7 +20,7 @@
     </div>
 
     <!-- 新增 / 编辑 -->
-    <ProfileForm v-if="formOpen" class="mb-4" :providers="providers" :profile="editing" :saving="saving" :hasDefault="hasDefault"
+    <ProfileForm v-if="formOpen" class="mb-4" :providers="providers" :profile="editing" :saving="saving" :hasDefault="hasDefault" :gateway="gateway"
       @save="handleSave" @cancel="closeForm" />
 
     <div v-if="profiles.length">
@@ -84,6 +84,7 @@ async function request(path, options = {}, timeoutMs = TIMEOUT_MS.other) {
 const profiles = ref([])
 const providers = ref([])
 const providersLoaded = ref(false)
+const gateway = ref(null)          // “OpenAI 兼容接口”的协议转换网关有没有在运行；没读到时为 null，不显示相关提示
 const loading = ref(true)
 const loadError = ref('')        // 清单没有读到的原因（读到之后清空）；为空且 profiles 为空才是“暂无模型配置”
 const formOpen = ref(false)
@@ -136,6 +137,7 @@ async function fetchProfiles() {
   if (meta) {
     if (meta.ok && Array.isArray(meta.data && meta.data.providers)) {
       providers.value = meta.data.providers
+      gateway.value = meta.data.openaiCompatGateway || null
       providersLoaded.value = true
     } else {
       showMessage(`读取服务提供方清单失败：${meta.error || '未知原因'}（暂时不能新增或编辑配置）`, true)
@@ -157,6 +159,7 @@ function mergeProfile(profile) {
 
 function startCreate() {
   if (!providers.value.length) return
+  refreshGateway()
   editing.value = null
   formOpen.value = true
 }
@@ -166,8 +169,16 @@ function startEdit(profile) {
     showMessage('服务提供方清单没有读到，暂时不能编辑配置。请关闭设置后重试。', true)
     return
   }
+  refreshGateway()
   editing.value = profile
   formOpen.value = true
+}
+
+/** 上次读到协议转换网关没有在运行：打开表单时重新看一眼，免得恢复之后还提示旧的结论 */
+async function refreshGateway() {
+  if (!gateway.value || gateway.value.listening) return
+  const res = await request('/api/model-profiles/meta')
+  if (res.ok && res.data) gateway.value = res.data.openaiCompatGateway || null
 }
 
 function closeForm() {

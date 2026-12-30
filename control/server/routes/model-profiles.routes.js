@@ -6,6 +6,7 @@ import {
 } from '../modules/model-profiles.js';
 import { testCliConnection } from '../modules/model-test.js';
 import { httpStatusOf } from '../helpers/http-status.js';
+import { openAICompatGatewayInfo } from '../modules/openai-compat-gateway.js';
 
 /**
  * 多模型配置接口（TASK-05）。全部需要控制台登录（authMiddleware）。
@@ -35,8 +36,12 @@ router.get('/api/model-profiles/meta', (req, res) => {
       providers: Object.values(PROVIDERS).map((p) => ({
         key: p.key, label: p.label, envBased: !!p.envBased, hasBaseUrl: !!p.hasBaseUrl, hasProxy: !!p.hasProxy,
         fixedBaseUrl: p.hasBaseUrl ? '' : (p.fixedBaseUrl || ''), defaultModel: p.defaultModel || '', hint: p.hint || '',
-        apiTestSupported: !!p.envBased || !!p.hasProxy
-      }))
+        apiTestSupported: !!p.envBased || !!p.hasProxy,
+        // TASK-12 追加的“OpenAI 兼容接口”用到的三项：请求经由协议转换网关（wire）；密钥可以不填；接口地址输入框的示例文字
+        wire: p.wire || '', apiKeyOptional: !!p.apiKeyOptional, baseUrlPlaceholder: p.baseUrlPlaceholder || 'https://api.anthropic.com'
+      })),
+      // “OpenAI 兼容接口”的协议转换网关有没有在运行（只影响这类提供方的配置）
+      openaiCompatGateway: openAICompatGatewayInfo()
     }
   });
 });

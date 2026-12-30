@@ -23,6 +23,7 @@ import { createRequire } from 'node:module';
 import { resolve as pathResolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import net from 'node:net';
+import { createServer as createHttpServer } from 'node:http';   // 假的 OpenAI 兼容服务（下面另有一个叫 http 的变量）
 
 const SERVER = process.env.SS_SERVER_ROOT || '/app/control/server';
 const SANDBOX = '/tmp/ss-t05';
@@ -295,7 +296,11 @@ await section('多模型配置', async () => {
   const listApi = await call('GET', '/api/model-profiles');
   record('配置列表接口不含密钥明文', listApi.status === 200 && !JSON.stringify(listApi.body).includes('sk-old-0001') && listApi.body.data[0].apiKeyMasked === '****0001' && listApi.body.defaultId === list0[0].id, '只有掩码');
   const meta = await call('GET', '/api/model-profiles/meta');
-  record('提供方清单', meta.status === 200 && meta.body.data.providers.length === 5 && meta.body.data.providers.find((p) => p.key === 'zhipu').envBased === false, `${meta.body.data.providers.length} 个提供方`);
+  const providerList = meta.body.data?.providers || [];
+  record('提供方清单', meta.status === 200 && providerList.length === 6 && providerList.find((p) => p.key === 'zhipu').envBased === false
+    && providerList.find((p) => p.key === 'openai')?.apiKeyOptional === true && providerList.find((p) => p.key === 'openai')?.wire === 'openai'
+    && meta.body.data.openaiCompatGateway?.loopbackOnly === true,
+    `${providerList.length} 个提供方：${providerList.map((p) => p.label).join('、')}；协议转换网关在运行=${meta.body.data.openaiCompatGateway?.listening}`);
 
   const made = await call('POST', '/api/model-profiles', { name: '千问', provider: 'qwen', apiKey: 'tok-qwen-1234', model: 'qwen3.5-plus' });
   PROF.b = made.body.data?.id;
@@ -311,6 +316,64 @@ await section('多模型配置', async () => {
   record('其他参数的变量名校验', r1.status === 400, r1.body.error);
   r1 = await call('POST', '/api/model-profiles', { name: '未知提供方', provider: 'nope' });
   record('未知的提供方被拒绝', r1.status === 400, r1.body.error);
+
+  // ==================== OpenAI 兼容接口（TASK-12 期间追加的服务提供方） ====================
+  // CLI 只会说 Anthropic 协议：这类配置的任务配置里，接口地址指向控制服务里的协议转换网关（只监听 127.0.0.1），上游地址不经过 CLI。
+  // 协议转换本身（helpers/openai-compat.js、modules/openai-compat-gateway.js）由 openai_compat_test.mjs 和 openai_compat_cli_test.sh 单独验证，
+  // 这里只验证它在模型配置这条链路上的接线：校验、脱敏、任务配置、运行时解析、接口测试。
+  r1 = await call('POST', '/api/model-profiles', { name: '没有填模型', provider: 'openai' });
+  record('OpenAI 兼容接口：没有填模型名称被拒绝', r1.status === 400 && /模型名称/.test(r1.body.error), r1.body.error);
+  r1 = await call('POST', '/api/model-profiles', { name: '地址不合法', provider: 'openai', model: 'm', baseUrl: 'ftp://127.0.0.1:11434/v1' });
+  record('OpenAI 兼容接口：接口地址必须是 http(s)', r1.status === 400, r1.body.error);
+  const madeOpenai = await call('POST', '/api/model-profiles', { name: '本地模型', provider: 'openai', model: 'local-model', baseUrl: 'http://127.0.0.1:11434/v1/' });
+  PROF.d = madeOpenai.body.data?.id;
+  const openai = PROF.d ? mp.getProfile(PROF.d) : null;
+  const openaiEnv = openai ? mp.taskEnvFor(openai) : null;
+  record('OpenAI 兼容接口：不填密钥也能保存，接口返回里没有占位值', madeOpenai.status === 200 && !!openai && openai.apiKey === '' && openai.baseUrl === 'http://127.0.0.1:11434/v1'
+    && madeOpenai.body.data?.hasApiKey === false && madeOpenai.body.data?.apiKeyMasked === '' && !JSON.stringify(madeOpenai.body).includes('devforge-openai-compat-local'), `状态 ${madeOpenai.status}`);
+  record('OpenAI 兼容接口：任务配置指向协议转换网关，上游地址不经过 CLI', !!openaiEnv && /^http:\/\/127\.0\.0\.1:\d+\/openai\/[0-9a-f-]{36}$/.test(openaiEnv.ANTHROPIC_BASE_URL)
+    && openaiEnv.ANTHROPIC_BASE_URL.endsWith(`/openai/${PROF.d}`) && openaiEnv.ANTHROPIC_MODEL === 'local-model' && openaiEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL === 'local-model'
+    && openaiEnv.ANTHROPIC_AUTH_TOKEN === '' && openaiEnv.ANTHROPIC_API_KEY === 'devforge-openai-compat-local' && !Object.values(openaiEnv).some((v) => String(v).includes('11434')),
+    openaiEnv ? `接口地址 ${openaiEnv.ANTHROPIC_BASE_URL.replace(/[0-9a-f-]{36}$/, '<配置 ID>')}` : '没有生成任务配置');
+  const legacyOpenai = openai ? mp.legacyEnvBlock(openai) : null;
+  record('OpenAI 兼容接口：全局配置（回滚兼容用）同样指向网关', !!legacyOpenai && legacyOpenai.ANTHROPIC_BASE_URL === openaiEnv.ANTHROPIC_BASE_URL && legacyOpenai.ANTHROPIC_MODEL === 'local-model', legacyOpenai ? '与任务配置一致' : '没有生成');
+
+  // 接口测试：请求格式是 OpenAI 的，发到配置里的地址；上游报错时给出准确的原因，密钥不出现在结果里
+  const upstreamSeen = [];
+  let upstreamFail = false;
+  const fakeOpenAI = createHttpServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let body = null;
+      try { body = JSON.parse(raw); } catch {}
+      upstreamSeen.push({ url: req.url, auth: req.headers.authorization, body });
+      if (upstreamFail) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: `Incorrect API key provided: ${req.headers.authorization}` } })); }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'chatcmpl-fake', object: 'chat.completion', model: body?.model, choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 1 } }));
+    });
+  });
+  await new Promise((resolve) => fakeOpenAI.listen(0, '127.0.0.1', resolve));
+  const fakeBase = `http://127.0.0.1:${fakeOpenAI.address().port}`;
+  try {
+    PROF.e = (await mp.createProfile({ name: '接口正常', provider: 'openai', apiKey: 'sk-local-test-abcd1234', model: 'local-model', baseUrl: `${fakeBase}/v1` })).id;
+    const good = await mp.testApiConnection(PROF.e);
+    const sent = upstreamSeen[0];
+    record('OpenAI 兼容接口：接口测试发出的是 OpenAI 格式的请求', good.ok === true && good.category === 'ok' && good.respondedModel === 'local-model' && upstreamSeen.length === 1
+      && sent?.url === '/v1/chat/completions' && sent?.auth === 'Bearer sk-local-test-abcd1234' && sent?.body?.model === 'local-model' && sent?.body?.stream === false && sent?.body?.messages?.[0]?.role === 'user'
+      && !JSON.stringify(good).includes('sk-local-test-abcd1234'), `结果：${JSON.stringify(good)}`);
+    upstreamFail = true;
+    const bad = await mp.testApiConnection(PROF.e);
+    record('OpenAI 兼容接口：上游鉴权失败时原因是“密钥鉴权失败”，结果里没有密钥', bad.ok === false && bad.category === 'auth' && bad.httpStatus === 401 && !JSON.stringify(bad).includes('sk-local-test-abcd1234') && String(bad.detail).includes('****'), JSON.stringify(bad));
+    upstreamFail = false;
+    const saved = await call('POST', `/api/model-profiles/${PROF.e}/test-api`, {});
+    record('OpenAI 兼容接口：界面上的“测试接口”走同一条通道', saved.status === 200 && saved.body.data?.ok === true && saved.body.profile?.lastApiTest?.ok === true && upstreamSeen.at(-1)?.url === '/v1/chat/completions', `状态 ${saved.status}，上游共收到 ${upstreamSeen.length} 次请求`);
+  } finally {
+    fakeOpenAI.closeAllConnections?.();
+    await new Promise((resolve) => fakeOpenAI.close(resolve));
+  }
+  const resolved = openai ? mp.resolveModelRuntime(null, { profileId: openai.id, profileName: openai.name, provider: 'openai', model: openai.model, env: openaiEnv, source: 'default', fallbackReason: '' }) : null;
+  record('OpenAI 兼容接口：运行时解析沿用同一份任务配置', !!resolved && resolved.env.ANTHROPIC_BASE_URL === openaiEnv.ANTHROPIC_BASE_URL, resolved?.env?.ANTHROPIC_BASE_URL ? '运行时配置的接口地址指向网关' : '没有解析出运行时配置');
 
   const putMasked = await call('PUT', `/api/model-profiles/${PROF.b}`, { name: '千问', provider: 'qwen', apiKey: '****1234', model: 'qwen3-max' });
   const afterMask = mp.getProfile(PROF.b);

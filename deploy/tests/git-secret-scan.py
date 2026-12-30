@@ -209,6 +209,11 @@ REVIEWED = {
     '6e43d9566fe17e5b': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
     '8f79eb443efa4e98': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
     '7694cc1b30ff1b6c': 'TASK-08 测试脚本里的代码表达式（WebSocket 握手头、HMR 令牌、随机错误口令），非密钥 — 已复核（TASK-12）',
+    'b81dcec47750fcdf': 'TASK-12 的 CLI 验证脚本内置的伪造密钥（harness-key-not-real-0001，只发给容器里的假上游），非密钥 — 已复核',
+    '1fc538c17e0d1f73': 'TASK-12 协议转换单测里的伪造密钥（secret-key-abcd1234，只发给测试里起的假上游），非密钥 — 已复核',
+    '868be7f57c555c5a': 'TASK-12 协议转换单测里用来验证“密钥不对会被拒绝”的伪造值（wrong-key-0001），非密钥 — 已复核',
+    'bf85cd38232c3f99': '“OpenAI 兼容接口”没有填密钥时交给 CLI 的固定占位值（model-profiles.js 里的常量，不是任何服务的密钥） — 已复核',
+    'f9c77717d69e373a': 'TASK-12 服务端单元测试里的伪造密钥（sk-local-test-…，只发给测试里起的假上游），非密钥 — 已复核',
 }
 
 

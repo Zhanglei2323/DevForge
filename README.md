@@ -155,8 +155,8 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 |---|---|
 | 名称 | 自己看的名字 |
 | 提供方 | 决定鉴权方式和默认接口地址（见下表） |
-| 接口地址 | 模型服务的 Base URL，以 `/v1` 的上一级结尾，例如 `https://open.bigmodel.cn/api/anthropic` |
-| API Key | 模型服务的密钥，只保存在你自己的服务器上 |
+| 接口地址 | 模型服务的 Base URL。Anthropic 兼容接口：以 `/v1` 的上一级结尾，例如 `https://open.bigmodel.cn/api/anthropic`；OpenAI 兼容接口：填到 `/v1` 这一级，例如 `https://api.openai.com/v1` |
+| API Key | 模型服务的密钥，只保存在你自己的服务器上。选「OpenAI 兼容接口」连接本地服务（Ollama、LM Studio 等）时可以留空 |
 | 模型 | 模型名称，例如 `glm-5.3-flash` |
 | 其他参数 | 可选，附加给 CLI 的环境变量 |
 
@@ -165,12 +165,20 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 | 提供方 | 接口地址 | 鉴权 | 本次发布是否实测 |
 |---|---|---|---|
 | Anthropic 兼容接口 | 自己填写 | `x-api-key` | **已实测**：智谱 `https://open.bigmodel.cn/api/anthropic` + `glm-5.3-flash` |
+| OpenAI 兼容接口 | 自己填写，留空用 `https://api.openai.com/v1` | Bearer | 协议转换**已用真实 CLI 验证**（假上游，不调用模型）；真实服务见 `reports/` 里 TASK-12 的验收报告 |
 | 通义千问 Qwen（Coding Plan） | 固定 `https://coding.dashscope.aliyuncs.com/apps/anthropic` | Bearer | 未实测（沿用上游实现） |
 | MiniMax | 固定 `https://api.minimaxi.com/anthropic` | Bearer | 未实测（沿用上游实现） |
 | 智谱 GLM（官方安装脚本） | 由脚本配置 | — | 未实测（沿用上游实现） |
 | 代理模式（安装脚本） | 自己填写 | 代理密钥 | 未实测（沿用上游实现） |
 
-任何兼容 Anthropic Messages API 的服务都可以选「Anthropic 兼容接口」接入。只支持 OpenAI Chat Completions 格式的服务不能用于开发任务。
+任何兼容 Anthropic Messages API 的服务都可以选「Anthropic 兼容接口」接入；只提供 OpenAI Chat Completions 格式（`/v1/chat/completions`）的服务——各家网关、中转，以及本地的 Ollama、LM Studio、vLLM——选「OpenAI 兼容接口」。
+
+「OpenAI 兼容接口」的工作方式：Claude Code 只会说 Anthropic 协议，所以控制台在容器内部把 CLI 的请求转换成 OpenAI 格式再转发到你填的接口地址（转换服务只监听容器内的 `127.0.0.1`，不对外；上游地址只取自已保存的模型配置）。使用时要知道的几点：
+
+- 模型必须支持工具调用（function calling），否则无法执行开发任务。
+- 模型的思考过程（`reasoning_content`）不会显示；思考强度（effort）也不会传给上游。
+- 不同服务的参数写法有差异。接口地址少写了 `/v1`、`max_tokens` 的名称或上限不被接受、不支持 `stream_options` / `temperature` 这类情况，控制台会在这一次请求里调整后重试，并记住这家服务的写法；其他原因的拒绝会把上游的原话显示出来。
+- 模型的上下文窗口如果比 Claude 小，建议在「其他参数」里设置 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`（CLI 按这个值决定何时压缩上下文）。
 
 ### 也可以写进 `.env`
 
@@ -180,7 +188,7 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 
 - AI 开发任务由 **Claude Code CLI** 执行，它预装在控制台镜像里（固定为 2.1.350），不需要你另外安装或登录。
 - 控制台把你配置的接口地址和密钥写进 CLI 的运行环境，所以不需要 Anthropic 官方账号，也不走订阅登录。
-- 兼容性取决于模型服务：必须是 Anthropic Messages API 兼容接口，并且模型要支持工具调用（function calling）。不同模型写代码的质量差异很大。
+- 兼容性取决于模型服务：必须是 Anthropic Messages API 兼容接口（或通过「OpenAI 兼容接口」接入的 OpenAI Chat Completions 兼容接口），并且模型要支持工具调用（function calling）。不同模型写代码的质量差异很大。
 - CLI 版本固定，是因为版本变化会改变模型的工具行为。升级方法见 `Dockerfile` 里的注释。
 
 ## 第一个应用

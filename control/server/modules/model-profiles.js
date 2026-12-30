@@ -3,6 +3,8 @@ import { sqliteDb } from './sqlite.js';
 import { getSetting, setSetting } from './settings-db.js';
 import { maskSecret } from '../helpers/redact.js';
 import { writeClaudeCliConfig, execSetupScript } from '../helpers/claude-cli-config.js';
+import { OPENAI_OFFICIAL_BASE_URL } from '../helpers/openai-compat.js';
+import { openAICompatGatewayUrl, callOpenAICompatible, UpstreamError } from './openai-compat-gateway.js';
 
 /**
  * 多模型配置（TASK-05）。
@@ -20,6 +22,9 @@ import { writeClaudeCliConfig, execSetupScript } from '../helpers/claude-cli-con
  * 所以每份任务配置都会写明用哪一种凭据，并把另一种置空，同时把各个模型别名都指向本配置的模型。
  *
  * 智谱 / 代理模式通过官方安装脚本写入 CLI 的全局配置，无法按任务隔离：同一时间只有"默认配置"的那一份可用。
+ *
+ * “OpenAI 兼容接口”（TASK-12 期间追加）：CLI 只会说 Anthropic 协议，所以这类配置的接口地址指向控制服务里的协议转换网关
+ * （modules/openai-compat-gateway.js，只监听容器内的 127.0.0.1），由它转换成 OpenAI Chat Completions 再转发到配置里填的地址。
  */
 
 const nowIso = () => new Date().toISOString();
@@ -35,6 +40,16 @@ export const PROVIDERS = {
     key: 'anthropic', label: 'Anthropic 兼容接口', envBased: true, auth: 'apiKey', hasBaseUrl: true, fixedBaseUrl: '',
     defaultModel: 'claude-sonnet-4-20250514', testPath: '/v1/messages',
     hint: 'Anthropic 官方接口，以及兼容 Anthropic Messages 接口的网关 / 中转服务（可填自定义接口地址）'
+  },
+  // OpenAI Chat Completions 格式的服务。请求经过控制服务里的协议转换网关（见文件头部的说明）；
+  // apiKeyOptional：本地的 Ollama、LM Studio 这类服务不需要密钥，可以留空；baseUrlPlaceholder 给界面当输入框的示例
+  openai: {
+    key: 'openai', label: 'OpenAI 兼容接口', envBased: true, auth: 'apiKey', hasBaseUrl: true, fixedBaseUrl: '',
+    defaultModel: '', testPath: '/chat/completions', apiKeyOptional: true, wire: 'openai',
+    baseUrlPlaceholder: 'https://api.openai.com/v1',
+    hint: 'OpenAI 官方接口，以及任何提供 /v1/chat/completions 的服务（中转、网关、本地的 Ollama / LM Studio 等）。'
+      + '接口地址填到 /v1 这一级，例如 https://api.openai.com/v1，留空用 OpenAI 官方地址。'
+      + 'Claude Code 只认 Anthropic 协议，控制台会在本机把请求转换成 OpenAI 格式再转发；模型的思考过程不会显示。'
   },
   qwen: {
     key: 'qwen', label: '通义千问 Qwen', envBased: true, auth: 'token', hasBaseUrl: false,
@@ -162,7 +177,9 @@ const modelOf = (p) => (p.model || PROVIDERS[p.provider].defaultModel || '').tri
 // 各提供商的官方接口地址。配置里没有填接口地址时也要把它显式写进任务配置 ——
 // 真实 CLI（2.1.350）实测：任务配置里不写接口地址，CLI 会沿用全局配置（也就是默认配置）里的接口地址，
 // 这份配置的密钥就会被发到默认配置的接口上；显式写明之后才各走各的。
-const OFFICIAL_BASE_URL = { anthropic: 'https://api.anthropic.com' };
+const OFFICIAL_BASE_URL = { anthropic: 'https://api.anthropic.com', openai: OPENAI_OFFICIAL_BASE_URL };
+// OpenAI 兼容接口没有填密钥时交给 CLI 的占位值：CLI 需要有一个密钥才会发请求；网关对没填密钥的配置不校验，转发时也不带 Authorization
+const OPENAI_COMPAT_PLACEHOLDER = 'devforge-openai-compat-local';
 // 同样决定"请求发到哪里、走哪个后端"的设置：本配置没有指定的一律显式置空，不继承全局配置
 const ROUTING_KEYS_ALWAYS_SET = ['ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
 
@@ -176,6 +193,9 @@ export function legacyEnvBlock(p) {
   }
   if (p.provider === 'qwen') {
     return { ANTHROPIC_AUTH_TOKEN: p.apiKey, ANTHROPIC_BASE_URL: baseUrlOf(p), ANTHROPIC_MODEL: model };
+  }
+  if (p.provider === 'openai') {
+    return { ANTHROPIC_API_KEY: p.apiKey || OPENAI_COMPAT_PLACEHOLDER, ANTHROPIC_BASE_URL: openAICompatGatewayUrl(p.id), ANTHROPIC_MODEL: model };
   }
   const env = {
     ANTHROPIC_BASE_URL: baseUrlOf(p), ANTHROPIC_AUTH_TOKEN: p.apiKey,
@@ -198,6 +218,11 @@ export function taskEnvFor(p) {
     ? { ANTHROPIC_API_KEY: p.apiKey, ANTHROPIC_AUTH_TOKEN: '' }
     : { ANTHROPIC_AUTH_TOKEN: p.apiKey, ANTHROPIC_API_KEY: '' };
   env.ANTHROPIC_BASE_URL = baseUrlOf(p) || OFFICIAL_BASE_URL[p.provider] || '';
+  if (p.provider === 'openai') {
+    // 请求发给控制服务里的协议转换网关，由它转成 OpenAI 格式再转发到配置里填的地址：上游地址不经过 CLI
+    env.ANTHROPIC_BASE_URL = openAICompatGatewayUrl(p.id);
+    if (!env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = OPENAI_COMPAT_PLACEHOLDER;
+  }
   env.ANTHROPIC_MODEL = model;
   for (const key of MODEL_ALIAS_KEYS) env[key] = model;
   for (const [key, value] of Object.entries(p.extraEnv || {})) {
@@ -282,8 +307,10 @@ export function validateProfileInput(input = {}, current = null) {
     if (!profile.proxyKey) throw httpError(400, '请填写代理密钥');
   }
   if (meta.envBased) {
-    if (!profile.apiKey) throw httpError(400, '请填写 API Key');
+    if (!profile.apiKey && !meta.apiKeyOptional) throw httpError(400, '请填写 API Key');
     profile.model = profile.model || meta.defaultModel;
+    // 没有默认模型的提供方（“OpenAI 兼容接口”）必须自己填模型名称
+    if (!profile.model) throw httpError(400, '请填写模型名称');
     if (/\s/.test(profile.model)) throw httpError(400, '模型名称不能包含空格');
   }
 
@@ -623,6 +650,8 @@ export async function testApiConnection(profileId, { timeoutMs = 25000 } = {}) {
   if (!meta.envBased && !meta.hasProxy) {
     return finish({ ok: false, category: 'unsupported', message: CATEGORY_TEXT.unsupported, latencyMs: 0, httpStatus: null, detail: '' });
   }
+  // OpenAI 兼容接口：走与任务相同的转发通道（网关的上游请求函数），请求格式是 OpenAI 的
+  if (meta.wire === 'openai') return testOpenAICompatible(p, meta, { timeoutMs, finish });
   const baseUrl = baseUrlOf(p);
   if (!URL_RE.test(baseUrl)) return finish({ ok: false, category: 'address', message: '接口地址格式不正确', latencyMs: 0, httpStatus: null, detail: '' });
 
@@ -653,6 +682,40 @@ export async function testApiConnection(profileId, { timeoutMs = 25000 } = {}) {
     return finish({ ok: false, category, message: CATEGORY_TEXT[category], latencyMs, httpStatus: response.status, detail: errorText(text) });
   } catch (error) {
     const latencyMs = Date.now() - started;
+    const category = classifyNetworkError(error);
+    return finish({ ok: false, category, message: CATEGORY_TEXT[category], latencyMs, httpStatus: null, detail: errorTextOf(error) || errorCodeOf(error) });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * OpenAI 兼容接口的接口测试：发一次最小的 Chat Completions 请求（不经过 CLI 和网关的监听端口，直接用网关的上游请求函数，
+ * 所以“写法的调整与记住”与真实任务一致）。max_tokens 给得比其他提供方大一些：推理模型的思考过程也算在输出里。
+ */
+async function testOpenAICompatible(p, meta, { timeoutMs, finish }) {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const model = modelOf(p) || meta.defaultModel;
+    const { response } = await callOpenAICompatible(p, {
+      model, messages: [{ role: 'user', content: 'Reply with OK' }], max_tokens: 512, stream: false
+    }, { signal: controller.signal, timeoutMs });
+    const body = parseJson(await response.text(), {});
+    return finish({
+      ok: true, category: 'ok', message: CATEGORY_TEXT.ok, latencyMs: Date.now() - started, httpStatus: response.status, detail: '',
+      respondedModel: typeof body.model === 'string' ? body.model : ''
+    });
+  } catch (error) {
+    const latencyMs = Date.now() - started;
+    if (error instanceof UpstreamError) {
+      if (error.status >= 300 && error.status < 400) {
+        return finish({ ok: false, category: 'address', message: '接口地址发生了跳转：请改成跳转之后的最终地址', latencyMs, httpStatus: error.status, detail: errorText(error.detail) });
+      }
+      const category = classifyHttpStatus(error.status, error.detail);
+      return finish({ ok: false, category, message: CATEGORY_TEXT[category], latencyMs, httpStatus: error.status >= 400 ? error.status : null, detail: errorText(error.detail) });
+    }
     const category = classifyNetworkError(error);
     return finish({ ok: false, category, message: CATEGORY_TEXT[category], latencyMs, httpStatus: null, detail: errorTextOf(error) || errorCodeOf(error) });
   } finally {

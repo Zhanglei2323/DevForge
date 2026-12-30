@@ -252,6 +252,9 @@ docker run --rm --network none --entrypoint sh self-system-control:latest \
 | 命令 | 验证内容 |
 |---|---|
 | `bash deploy/tests/task05_server_unit_test.sh [镜像]`（加 `--tree` 测工作区代码） | 服务端单元测试（一次性容器，不碰数据）：数据库扩展的重复执行与回滚语句、模型配置、任务环境、连接测试分类、任务中心、页面访问密码、会话管理、版本与发布 |
+| `deploy/tests/openai_compat_test.mjs`（由 `markdown_xss_test.sh` 第 15 个脚本一起执行） | “OpenAI 兼容接口”的协议转换（一次性容器，不联网）：请求与应答两个方向的转换、工具调用与结果配对、各家服务“写法”被拒绝后的调整与记住，以及用回环 HTTP 跑协议转换网关本身（鉴权、流式 / 非流式、客户端中断、上游中途断线后继续可用） |
+| `bash deploy/tests/openai_compat_cli_test.sh [镜像]`（由 `markdown_xss_test.sh` 第 16 个脚本一起执行；`HARNESS_ERRORS=1` 再加上会重试的 429 / 500 / 503） | 镜像里**真实的 Claude Code CLI** → 协议转换网关 → 假的 OpenAI 兼容服务（一次性容器，不联网、不调用模型）：CLI 的真实请求经转换后上游收到的内容、CLI 执行工具并把结果带进下一轮、用量、上游 401 / 400 / 403 / 404 时 CLI 多快结束与显示的原因、密钥不出现在输出里 |
+| `DEVFORGE_TEST_OPENAI_BASE_URL=… DEVFORGE_TEST_OPENAI_MODEL=… DEVFORGE_TEST_API_KEY=… bash deploy/tests/openai_compat_real_test.sh [镜像]` | **真实 CLI + 真实的 OpenAI 兼容服务**（会调用模型，两次 CLI 调用）：纯文字回复一次、工具调用往返一次。密钥只从环境变量读，不输出、不落盘 |
 | `bash deploy/tests/security-lab.sh start <镜像> deploy/tests/fake-claude.sh` → `python3 -I -B deploy/tests/task05_lab_test.py --label <名称> --json <文件>` → `bash deploy/tests/security-lab.sh stop` | 隔离实例 + CLI 替身（不调用模型）：鉴权边界、命名、项目、多模型配置与密钥脱敏、连接测试、并发任务各用各的密钥、任务中心、页面访问密码、会话搜索与大数据量耗时、版本与回退、发布记录。`SECURITY_LAB_DATA_MB=192` 给灌入测试数据用 |
 | `python3 -I -B deploy/tests/task05_real_test.py --label <名称> --json <文件>` | **正式实例 + 真实模型 + 真实 CLI**：迁移结果、接口与 CLI 连接测试、并发任务各用各的密钥（无效密钥的任务不会成功）、换配置后的会话恢复与恢复不了时的提示、DEV/PROD 打开页面不需要控制台密码、访问密码在 PROD / DEV 上的实际拦截、可视化编辑（真实模型改真实代码 + Vite 热更新）、真实发布一次、搜索耗时、清理与密钥不外泄。会在应用里放一个临时页面并让模型修改它，结束时删除；`--skip visual,publish` 可跳过指定部分 |
 | `deploy/tests/frontend_*_test.mjs`（由 `markdown_xss_test.sh` 一起执行） | 前端脚本（jsdom，不是浏览器）：新增 `profiles_tasks`（模型配置与任务中心）、`publish`（版本与发布）、`visual_edit`（可视化编辑页面）、`task05_workspace`（会话管理、项目、访问密码弹窗） |

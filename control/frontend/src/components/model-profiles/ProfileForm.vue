@@ -26,10 +26,16 @@
         </p>
       </div>
 
-      <!-- API Key：基于环境变量的提供商和智谱需要；代理模式用的是下面的代理密钥 -->
+      <!-- “OpenAI 兼容接口”的请求要经过控制台里的协议转换网关：网关没有在运行时如实地说明（不影响其他提供商） -->
+      <p v-if="meta && meta.wire === 'openai' && gateway && !gateway.listening" class="notice notice-warn mt-2 !text-[12px]" data-testid="openai-compat-gateway-down">
+        <i class="ph ph-warning"></i><span>控制台里的协议转换服务现在没有在运行，这类配置暂时不能用于任务（保存不受影响）。重启控制服务后仍然如此的话，请查看控制服务的日志。</span>
+      </p>
+
+      <!-- API Key：基于环境变量的提供商和智谱需要；代理模式用的是下面的代理密钥。“OpenAI 兼容接口”可以不填 -->
       <div v-if="usesApiKey">
         <label class="label mb-1">
           API Key
+          <span v-if="meta && meta.apiKeyOptional" class="text-fg-3 font-normal">（可选，本地服务不需要密钥时留空）</span>
           <span v-if="profile && profile.hasApiKey" class="text-fg-3 font-normal">（留空保持不变）</span>
         </label>
         <div class="relative">
@@ -54,7 +60,7 @@
       <!-- 接口地址 -->
       <div v-if="meta && meta.hasBaseUrl">
         <label class="label mb-1">接口地址 <span class="text-fg-3 font-normal">（可选，留空用官方地址）</span></label>
-        <input v-model="form.baseUrl" data-field="baseUrl" placeholder="https://api.anthropic.com" :class="MONO" />
+        <input v-model="form.baseUrl" data-field="baseUrl" :placeholder="(meta && meta.baseUrlPlaceholder) || 'https://api.anthropic.com'" :class="MONO" />
       </div>
       <p v-else-if="meta && meta.fixedBaseUrl" class="text-[11px] text-fg-3 -mt-1 break-all">接口地址固定为 <code class="mono text-fg-2">{{ meta.fixedBaseUrl }}</code></p>
 
@@ -144,7 +150,8 @@ const props = defineProps({
   providers: { type: Array, default: () => [] },   // GET /api/model-profiles/meta 的 providers
   profile: { type: Object, default: null },        // 编辑的是哪一份；null 表示新增
   saving: Boolean,
-  hasDefault: Boolean                              // 是否已经有默认配置（没有时第一份配置会自动成为默认）
+  hasDefault: Boolean,                             // 是否已经有默认配置（没有时第一份配置会自动成为默认）
+  gateway: { type: Object, default: null }         // “OpenAI 兼容接口”的协议转换网关有没有在运行（/api/model-profiles/meta 里的 openaiCompatGateway）
 })
 const emit = defineEmits(['save', 'cancel'])
 
@@ -224,7 +231,8 @@ const missing = computed(() => {
   const out = []
   if (!f.name.trim()) out.push('名称')
   if (!f.provider) out.push('服务提供方')
-  if (usesApiKey.value && !(props.profile && props.profile.hasApiKey) && !f.apiKey.trim()) out.push('API Key')
+  // 密钥可以不填的提供商（“OpenAI 兼容接口”：本地的 Ollama、LM Studio 这类服务不需要密钥）不检查这一项
+  if (usesApiKey.value && !(meta.value && meta.value.apiKeyOptional) && !(props.profile && props.profile.hasApiKey) && !f.apiKey.trim()) out.push('API Key')
   if (meta.value && meta.value.hasBaseUrl && f.baseUrl.trim() && !URL_RE.test(f.baseUrl.trim())) out.push('接口地址需以 http:// 或 https:// 开头')
   if (meta.value && meta.value.hasProxy) {
     if (!URL_RE.test(f.proxyUrl.trim())) out.push('代理服务地址')

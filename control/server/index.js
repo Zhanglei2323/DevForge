@@ -13,7 +13,9 @@ import { initLlmConfig, isLlmConfigured } from './modules/llm.js';
 import { exportProxyMiddleware } from './modules/export.js';
 // TASK-05（DevForge）：数据库扩展与启动恢复
 import { ensureSchema } from './modules/db-extensions.js';
-import { migrateLegacyConfig } from './modules/model-profiles.js';
+import { migrateLegacyConfig, getProfile as getModelProfileById } from './modules/model-profiles.js';
+// TASK-12 追加：“OpenAI 兼容接口”的模型配置要用到的协议转换网关（只监听容器内的 127.0.0.1）
+import { startOpenAICompatGateway } from './modules/openai-compat-gateway.js';
 import { startTaskCenter } from './modules/task-center.js';
 import { migrateLegacyProtection } from './modules/page-access.js';
 import { recoverPublishRecords } from './modules/publish.js';
@@ -155,6 +157,12 @@ try {
 }
 // 上次运行时没等到结果的发布记录：补判一次（异步，不耽误启动）
 recoverPublishRecords().catch(e => console.error('[Publish] 补判发布记录失败:', e.message));
+// “OpenAI 兼容接口”的协议转换网关：只监听容器内的 127.0.0.1，不发布端口。启动失败只影响选用这类提供方的模型配置
+try {
+  startOpenAICompatGateway({ getProfile: getModelProfileById });
+} catch (e) {
+  console.error('[OpenAICompat] 协议转换网关启动失败（“OpenAI 兼容接口”的模型配置暂不可用，其余不受影响）:', e.message);
+}
 
 app.use(express.json({ limit: '2mb' }));
 app.use(authMiddleware);
