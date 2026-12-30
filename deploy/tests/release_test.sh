@@ -30,6 +30,7 @@
 #    R4b 不跳过应用镜像的健康检查（--fast 也不跳过这一步）：开发入口、生产入口各起一个临时容器检查，都通过；临时资源都清掉了
         （TASK-12 验收时发现两次检查用同一个容器名，第二次启动失败，不跳过的发布从来过不了这一步）
 #    R5  构建模式：把 HEAD 导出到独立的目录（里面没有 .env）再构建，发布成功，记录里的提交号对得上
+#    R5b 安装目录不是 Git 检出：用 DEVFORGE_SOURCE_REPO 指定仓库，按 HEAD 构建并发布成功，记录写在这个安装目录里
 #    R6  发布另一个版本的镜像，再 rollback：三个容器都回到发布之前的镜像；回滚本身也留了回滚点
 #    R7  切换之后有服务一起来就退出：自动回到回滚点，线上恢复；没有通过的候选镜像保留为 failed-<编号>。两种情况：
 #        第一个服务（app-dev）一起来就退出；app-dev 已经换成新镜像、控制台起来了又退出（app-dev 也要回到回滚点）
@@ -321,7 +322,32 @@ else
     record "R5 构建模式" 0 "$info_skip"
 fi
 
-# ---- R6 ---------------------------------------------------------------------------------------------------------
+# ---- R5b --------------------------------------------------------------------------------------------------------
+# 安装目录不是 Git 检出（例如解压的源码包）：用 DEVFORGE_SOURCE_REPO 指定从哪个仓库导出提交。
+# 这里在 /tmp 下现建一个不是 Git 检出的安装目录（只有 .env、docker-compose.yml 和读 .env 用的脚本），发布记录会写在它里面；
+# 用完即删
+if [ -n "$HEAD0" ]; then
+    before5b=$(all_running_ids)
+    NOGIT=$(mktemp -d /tmp/devforge-release-test-nogit.XXXXXX); chmod 700 "$NOGIT"; mkdir -p "$NOGIT/deploy/bin"
+    cp "$INSTALL/.env" "$NOGIT/.env"; chmod 600 "$NOGIT/.env"
+    cp "$INSTALL/docker-compose.yml" "$NOGIT/"; cp "$REPO/deploy/bin/envget.sh" "$NOGIT/deploy/bin/"
+    DEVFORGE_INSTALL_DIR="$NOGIT" DEVFORGE_SOURCE_REPO="$INSTALL" rl r5b-source-repo HEAD --yes "${FASTARG[@]}"
+    ID5B=$(release_id "$out")
+    nogit_run="$NOGIT/deploy/.run/releases"
+    ok=1; [ "$rc" = 0 ] || ok=0
+    git -C "$NOGIT" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && ok=0            # 前提：这个目录确实不是 Git 检出
+    case "$out" in *"来自 $INSTALL"*) ;; *) ok=0 ;; esac                                  # 提交是从指定的仓库（这里是安装目录）导出的
+    [ -f "$nogit_run/$ID5B/src/Dockerfile" ] && [ ! -e "$nogit_run/$ID5B/src/.env" ] || ok=0
+    [ "$(sed -n 's/^REL_COMMIT=//p' "$nogit_run/$ID5B/release.env" 2>/dev/null)" = "$HEAD0" ] || ok=0
+    [ "$(sed -n 's/^REL_RESULT=//p' "$nogit_run/$ID5B/release.env" 2>/dev/null)" = switched ] || ok=0
+    rb=1; for s in $SERVICES; do [ -n "$(image_manifest "$(image_of "$s"):rollback-$ID5B")" ] || rb=0; done
+    [ "$rb" = 1 ] || ok=0
+    [ "$(all_running_ids)" = "$before5b" ] || ok=0                                       # 镜像内容没变：容器没有被重建
+    case "$out" in *'安装目录里检出的提交不包含'*) ok=0 ;; esac                            # 安装目录不是 Git 检出，不做这项核对，也不该有这样的提示
+    record "R5b 安装目录不是 Git 检出：用 DEVFORGE_SOURCE_REPO 指定仓库，按 HEAD 构建并发布成功，记录写在这个安装目录里" $ok \
+        "退出码 $rc；记录 $(sed -n 's/^REL_RESULT=//p' "$nogit_run/$ID5B/release.env" 2>/dev/null)（提交 $(sed -n 's/^REL_COMMIT=//p' "$nogit_run/$ID5B/release.env" 2>/dev/null | cut -c1-12)）；回滚点标签都在=$rb"
+    rm -rf "$NOGIT"
+fi
 BEFORE6=(); for s in $SERVICES; do BEFORE6+=("$(running "$s")"); done
 rl r6-release --images "$VARIANT-control" "$VARIANT-app" --yes "${FASTARG[@]}"
 ID6=$(release_id "$out")

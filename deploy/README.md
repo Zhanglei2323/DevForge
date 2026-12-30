@@ -55,6 +55,8 @@ bash deploy/release.sh rollback <发布编号>      # 回到这次发布之前�
   它会核对这个目录检出的提交是否包含最近一次发布的那一个：不包含就拒绝（否则会把线上换回旧版本）；记录里没有提交号（见下一条）时也拒绝，
   因为没法判断会不会降级。确实要按当前检出的内容重建，加 `--allow-other-commit`。
 - 安装目录不是 Git 仓库，或者要发布别的检出里的提交：`DEVFORGE_SOURCE_REPO=<仓库路径> bash deploy/release.sh <提交>`。
+  安装目录不是 Git 检出时，`install.sh` 没有办法核对版本（它不知道自己是不是旧版本），所以之后**不要**在这样的目录里执行
+  `install.sh`：换版本一律用 `release.sh`。
 - 已经有构建好的镜像（在别的机器上构建好再导入的、以前某次发布留下的）：`bash deploy/release.sh --images <control 镜像> <app 镜像>`。
   加 `--commit <提交号>` 说明这两个镜像是从哪个提交构建的，它会记进发布记录，`install.sh` 的防降级检查要用它。没给 `--commit` 时，
   两个镜像带的要是同一次发布留下的 `candidate-<发布编号>` / `release-<发布编号>` 标签，就沿用那次发布记下的提交；其余情况记成“-”，
@@ -73,7 +75,7 @@ bash deploy/release.sh rollback <发布编号>      # 回到这次发布之前�
 
 回归测试：`deploy/tests/release_unit_test.sh`（几处安全判断的单测，不需要 Docker；健康检查的临时容器用一个假的 docker 测）；
 `deploy/tests/release_test.sh`（对着一个可以随便折腾的实例跑，例如隔离沙盒；健康检查通不过、应用镜像两个入口的健康检查、
-切换失败自动回滚、来回回滚、重复安装等 24 组场景，见脚本开头的说明）。
+安装目录不是 Git 检出时的发布、切换失败自动回滚、来回回滚、重复安装等 25 组场景，见脚本开头的说明）。
 
 ## 迁移到新服务器
 
