@@ -28,7 +28,7 @@
 #    R3  同上，加 --keep-candidate：候选标签保留着
 #    R4  用已有的镜像发布成功：回滚点、发布记录、CURRENT、status 都对；发布之前创建的数据还在
 #    R4b 不跳过应用镜像的健康检查（--fast 也不跳过这一步）：开发入口、生产入口各起一个临时容器检查，都通过；临时资源都清掉了
-        （TASK-12 验收时发现两次检查用同一个容器名，第二次启动失败，不跳过的发布从来过不了这一步）
+#        （TASK-12 验收时发现两次检查用同一个容器名，第二次启动失败，不跳过的发布从来过不了这一步）
 #    R5  构建模式：把 HEAD 导出到独立的目录（里面没有 .env）再构建，发布成功，记录里的提交号对得上
 #    R5b 安装目录不是 Git 检出：用 DEVFORGE_SOURCE_REPO 指定仓库，按 HEAD 构建并发布成功，记录写在这个安装目录里
 #    R6  发布另一个版本的镜像，再 rollback：三个容器都回到发布之前的镜像；回滚本身也留了回滚点
@@ -53,7 +53,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 RELEASE="$REPO/deploy/release.sh"
-INSTALL=$(cd "${1:?用法: release_test.sh <安装目录> [--fast] [--skip-install-guard]}" 2>/dev/null && pwd) || { sed -n '9,42p' "$0" | sed -E 's/^#( |$)//'; exit 2; }
+INSTALL=$(cd "${1:?用法: release_test.sh <安装目录> [--fast] [--skip-install-guard]}" 2>/dev/null && pwd) || { sed -n '9,47p' "$0" | sed -E 's/^#( |$)//'; exit 2; }
 shift
 FAST=0 GUARD=1 BUSY=1
 for a in "$@"; do
@@ -93,7 +93,6 @@ image_of() { printf '%s-%s' "$PROJECT" "$1"; }
 # 容器创建时用的那个索引还可能被清理掉，按它比较会得出错误的结论
 IMAGE_PROBE="${PREFIX}-release-test-probe"
 . "$REPO/deploy/bin/image-id.sh"
-short() { printf '%s' "${1#sha256:}" | cut -c1-12; }
 running() { local cid; cid=$(dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1); [ -n "$cid" ] && running_manifest "$cid" || true; }     # 正在运行的镜像内容
 latest()  { image_manifest "$(image_of "$1"):latest"; }                                                                            # latest 标签指向的镜像内容
 cid_of()  { dc ps -q --filter "name=^/${PREFIX}-$1\$" | head -n1; }                                                               # 正在运行的容器 ID

@@ -217,7 +217,6 @@ dc() {
     esac
     return 0
 }
-rc_id() { local rc; "$@" >/dev/null; rc=$?; printf '%s' "$rc"; }
 reset_fake; out=$(image_manifest devforge-control:latest)
 t '镜像内容：读出平台清单的摘要（不带 sha256: 前缀）' "$M_OLD" "$out"
 t '镜像内容：读完之后临时容器已经删掉' '' "$(probe_ref)"
