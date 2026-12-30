@@ -32,7 +32,7 @@ cd /app/frontend && pnpm add workbox-window --silent 2>/dev/null
 # 临时目录放在 .vite/ 下：应用仓库的 .gitignore 忽略了 .vite/ 和 dist/（dist/ 只忽略名叫 dist 的目录），所以构建过程中
 # 临时目录不会被控制台当成“未跟踪的新文件”；放在别的名字下（例如 dist.new），构建的那一分钟里正好结束的 AI 任务会把它提交进仓库
 echo "[构建] 构建前端生产版本..."
-cd /app/frontend
+cd /app/frontend || exit 1      # 下面要在这里构建并替换 dist：进不来就不能继续（否则会在别的目录里构建）
 mkdir -p .vite && chmod 1777 .vite 2>/dev/null
 rm -rf .vite/dist-new
 npx vite build --outDir .vite/dist-new
