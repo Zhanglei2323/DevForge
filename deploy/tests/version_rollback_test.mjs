@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -573,6 +573,72 @@ test('回退没做成：原来没有提交的文件也回到“没有提交”�
   });
   assert.equal(read('frontend/src/components/Extra.vue'), 'extra untracked\n');
   assert.equal(git(REPO, 'status', '--porcelain', '--untracked-files=all'), 'M server/data/records.json\n M shared/utils.js\n?? frontend/src/components/Extra.vue\n?? notes.txt');
+});
+
+test('回退没做成：回退之前已经放进暂存区的改动（暂存的修改、新增、改名），恢复之后还是暂存的状态', async () => {
+  // 任务被中断、AI 自己执行过 git add、提交没有成功，都会在暂存区里留下改动。这时回退又中途中途失败：
+  // 工作区的文件、HEAD 和暂存区都要回到回退之前的样子 —— 只移动分支指针，暂存区按回退之前记下的那一份恢复，工作区的文件不动
+  const FILES = ['shared/utils.js', 'frontend/src/New.vue', 'frontend/src/views/Home.vue', 'frontend/src/views/HomePage.vue', 'notes.txt', 'server/data/records.json'];
+  const snapshot = () => FILES.map((f) => (exists(f) ? read(f) : '<没有>')).join('|');
+  for (const step of ['autosave', 'read-tree', 'remove', 'checkout-index', 'commit', 'registrations', 'done']) {
+    const { c1 } = buildRepo();
+    write(REPO, 'frontend/src/New.vue', '<template>new</template>\n');
+    git(REPO, 'add', 'shared/utils.js', 'frontend/src/New.vue');                                 // 已暂存的修改、已暂存的新文件
+    git(REPO, 'mv', 'frontend/src/views/HomePage.vue', 'frontend/src/views/Home.vue');          // 已暂存的改名
+    const state = setup({ a: row('a', '/a'), b: row('b', '/b') });
+    const headBefore = git(REPO, 'rev-parse', 'HEAD');
+    const indexBefore = git(REPO, 'write-tree');
+    const statusBefore = git(REPO, 'status', '--porcelain', '--untracked-files=all');
+    const filesBefore = snapshot();
+    assert.match(statusBefore, /R  frontend\/src\/views\/HomePage\.vue -> frontend\/src\/views\/Home\.vue/);     // 前提：暂存区里确实有一次改名
+    const plan = await state.engine.plan(c1);
+    assert.equal(plan.visible.ok, true, JSON.stringify(plan.visible.reasons));
+    state.failAt.step = step;
+    await assert.rejects(state.engine.execute(c1, plan.visible.token), (error) => {
+      assert.equal(error.rolledBack, true, `${step}：${error.rollbackNote}`);
+      return true;
+    }, `在 ${step} 这一步应当失败`);
+    assert.equal(git(REPO, 'rev-parse', 'HEAD'), headBefore, step);
+    assert.equal(git(REPO, 'write-tree'), indexBefore, `${step}：暂存区应当回到回退之前的样子`);
+    assert.equal(git(REPO, 'status', '--porcelain', '--untracked-files=all'), statusBefore, step);
+    assert.equal(snapshot(), filesBefore, `${step}：恢复之后与回退之前不完全一样`);
+    assert.deepEqual(state.db.ids(), ['a', 'b'], step);
+    assert.equal(records().at(-1).state, 'failed-recovered', step);
+    assert.equal(git(REPO, 'for-each-ref', 'refs/devforge-restore/'), '', `${step}：恢复点引用应当去掉`);
+  }
+
+  // 自动保存已经提交、恢复点还没有留下来的时候就失败（这里让“记下恢复点引用”的那一步出错）：
+  // 提交撤掉，暂存区和工作区都还是回退之前的样子
+  const { c1 } = buildRepo();
+  write(REPO, 'frontend/src/New.vue', '<template>new</template>\n');
+  git(REPO, 'add', 'shared/utils.js', 'frontend/src/New.vue');
+  git(REPO, 'mv', 'frontend/src/views/HomePage.vue', 'frontend/src/views/Home.vue');
+  fs.rmSync(DATA, { recursive: true, force: true });
+  const db = fakeDb({ a: row('a', '/a'), b: row('b', '/b') });
+  const store = createVersionStore({ dir: path.join(DATA, 'versioning', 'versions') });
+  const realGit = (args, options = {}) => new Promise((resolve, reject) => {
+    const child = execFile('git', ['-c', 'core.quotePath=false', ...args], { cwd: REPO }, (error, stdout, stderr) => (error ? reject(error) : resolve({ stdout, stderr })));
+    if (options.input !== undefined) child.stdin.end(options.input);
+  });
+  const engine = createRollbackEngine({
+    appDir: REPO, dataDir: DATA, db, store,
+    hooks: { git: async (args, options) => { if (args[0] === 'update-ref') throw new Error('注入的失败：update-ref'); return realGit(args, options); } }
+  });
+  const headBefore = git(REPO, 'rev-parse', 'HEAD');
+  const indexBefore = git(REPO, 'write-tree');
+  const statusBefore = git(REPO, 'status', '--porcelain', '--untracked-files=all');
+  const filesBefore = snapshot();
+  await assert.rejects(engine.execute(c1, (await engine.plan(c1)).visible.token), (error) => {
+    assert.equal(error.rolledBack, true, error.rollbackNote);
+    return true;
+  }, '记下恢复点引用时出错应当失败');
+  assert.equal(git(REPO, 'log', '-1', '--format=%s'), 'feat: later version');      // 自动保存的提交撤掉了
+  assert.equal(git(REPO, 'rev-parse', 'HEAD'), headBefore);
+  assert.equal(git(REPO, 'write-tree'), indexBefore, '暂存区应当回到回退之前的样子');
+  assert.equal(git(REPO, 'status', '--porcelain', '--untracked-files=all'), statusBefore);
+  assert.equal(snapshot(), filesBefore);
+  assert.equal(records().at(-1).state, 'failed-recovered');
+  assert.equal(git(REPO, 'for-each-ref', 'refs/devforge-restore/'), '');
 });
 
 test('影响范围里的提醒：依赖清单、数据库结构相关的文件有变化时单独提示', async () => {

@@ -381,6 +381,9 @@ export function createRollbackEngine({ appDir, dataDir, db, store, activity, hoo
       const originalHead = await revParse('HEAD');
       if (!originalHead) throw fail(409, '代码仓库还没有任何提交');
       record.originalHead = originalHead;
+      // 0) 暂存区现在的样子记下来（回退之前已经暂存的改动：任务被中断、AI 自己执行过 git add、提交没有成功，都会留下）。
+      //    回退没有做成、要撤掉自动保存时，只移动分支指针，暂存区按这一份恢复；记不下来时退回只重置暂存区的做法（见 recover）
+      try { record.indexTree = (await out(['write-tree'])).trim(); } catch { record.indexTree = ''; }
       // 1) 未提交的改动先保存成提交（恢复点的一部分）。回退没有做成时，这次自动保存也会被撤掉（见 recover）
       let pre = originalHead;
       if (p.status) {
@@ -523,12 +526,14 @@ export function createRollbackEngine({ appDir, dataDir, db, store, activity, hoo
     const pre = record.preCommit;
     if (!pre) {
       // 还没留恢复点就失败了：这时最多只可能动过“自动保存”那一步，没有别的改动。
-      // 已经暂存或已经提交的，都退回去（只重置暂存区 / 移动分支指针，不动工作区的文件）
+      // 已经提交的，撤掉提交（只移动分支指针）；自动保存的 git add 可能改过暂存区，暂存区按回退之前记下的那一份恢复。
+      // 都不动工作区的文件。暂存区的样子没有记下来时，退回只重置暂存区的做法
       if (record.autosave) {
         try {
           const head = await revParse('HEAD');
-          if (head && record.originalHead && head !== record.originalHead) await git(['reset', '-q', '--mixed', record.originalHead]);
-          else await git(['reset', '-q']);
+          if (head && record.originalHead && head !== record.originalHead) await git(['reset', '-q', record.indexTree ? '--soft' : '--mixed', record.originalHead]);
+          else if (!record.indexTree) await git(['reset', '-q']);
+          if (record.indexTree) await git(['read-tree', record.indexTree]);
         } catch (error) {
           return { ok: false, note: '撤销自动保存时出错：' + error.message };
         }
@@ -567,12 +572,18 @@ export function createRollbackEngine({ appDir, dataDir, db, store, activity, hoo
       await git(['diff', '--quiet', pre]);
       await git(['diff', '--cached', '--quiet', pre]);
     } catch (error) { ok = false; codeOk = false; notes.push('恢复之后与回退之前不完全一样：' + error.message); }
-    // 撤掉自动保存的提交，原来没提交的改动回到“没提交”的样子。只移动分支指针、重置暂存区，不动工作区的文件。
+    // 撤掉自动保存的提交，原来没提交的改动回到“没提交”的样子。只移动分支指针，不动工作区的文件；
+    // 暂存区按回退之前记下的那一份恢复（回退之前已经暂存的改动还是暂存的状态），记不下来时退回只重置暂存区的做法。
     // 只在其他一切都恢复好了的时候做：登记没放回去时这个提交留着（见下）
     if (ok && record.autosave === 'done') {
       try {
         if ((await revParse('HEAD')) === pre) {
-          await git(['reset', '-q', '--mixed', record.originalHead]);
+          if (record.indexTree) {
+            await git(['reset', '-q', '--soft', record.originalHead]);
+            await git(['read-tree', record.indexTree]);
+          } else {
+            await git(['reset', '-q', '--mixed', record.originalHead]);
+          }
           const status = (await out(['status', '--porcelain', '--untracked-files=all'])).trim();
           if (status !== p.status) throw new Error('未提交的改动都在，但与回退之前记录的状态不完全一样');
         }
