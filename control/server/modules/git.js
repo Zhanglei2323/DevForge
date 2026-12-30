@@ -1,8 +1,9 @@
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { existsSync } from 'fs';
-import { writeFile, readFile, mkdir } from 'fs/promises';
+import { writeFile, readFile, mkdir, stat } from 'fs/promises';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { protectionOf } from '../helpers/version-rollback.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -165,23 +166,114 @@ export async function initGitRepo() {
   }
 }
 
-export async function commitChanges(message) {
+/** 按参数执行 git（不经过 shell）：提交信息、路径这类来自用户内容的值一律走这里，不会被当成 shell 语法。input 是写给它标准输入的内容 */
+function gitArgs(args, { cwd = APP_DIR, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', ['--no-optional-locks', '-c', 'core.quotePath=false', ...args], {
+      cwd, timeout: 30000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr || error.message).trim().split('\n')[0].slice(0, 300)));
+      else resolve(stdout);
+    });
+    if (input !== undefined) child.stdin.end(input);
+  });
+}
+
+/** 当前 HEAD 的完整提交号；仓库不可用或一个提交都没有时返回空串 */
+export async function getHeadCommit() {
+  try {
+    if (!initialized) await initGitRepo();
+    if (!initialized) return '';
+    return (await gitArgs(['rev-parse', '--verify', '--quiet', 'HEAD'])).trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 工作区“代码”的内容指纹（TASK-12）：用来判断“这次任务有没有真的改动代码”。
+ * 由三部分组成：HEAD；受版本管理的文件相对 HEAD 的改动（状态、路径和文件当前内容的哈希 ——
+ * 同一个文件在任务前后都是“已修改”而内容不同，也算改动）；没有被忽略的未跟踪文件（路径、大小、修改时间）。
+ * 什么都没变，指纹就不变；改动改回原样，指纹也回到原样。
+ *
+ * 不算代码的路径不计入（业务数据、上传文件、密钥与环境配置、数据库文件，规则见 helpers/version-rollback.js 的 protectionOf）：
+ * 应用运行时就会写这些文件（例如 server/data/ 下的数据），它们的改动不是这次任务改了代码，不能因此产生版本。
+ * 取不到时返回 null：调用方退回原来的判断方式（登记了页面 / 技能 / 样式才算有改动）。
+ */
+export async function workingTreeSignature() {
+  try {
+    if (!initialized) await initGitRepo();
+    if (!initialized) return null;
+    const head = (await gitArgs(['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')).trim();
+    if (!head) return null;                 // 一个提交都没有：没有可比的基准
+    const raw = await gitArgs(['diff', '--name-status', '-z', '--no-color', 'HEAD', '--']);
+    const tokens = raw.split('\0');
+    const entries = [];
+    for (let i = 0; i < tokens.length && tokens[i] !== '';) {
+      const status = tokens[i][0];
+      const rel = tokens[i + 1];
+      i += status === 'C' || status === 'R' ? 3 : 2;
+      if (!protectionOf(rel)) entries.push({ status, rel, hash: '' });
+    }
+    // 改动过的文件逐个取内容哈希（一次调用）。文件名里有换行的没法按行列出：只记状态和路径
+    const toHash = entries.filter((e) => e.status !== 'D' && !e.rel.includes('\n'));
+    const hashes = toHash.length ? (await gitArgs(['hash-object', '--stdin-paths'], { input: toHash.map((e) => e.rel).join('\n') + '\n' })).split('\n') : [];
+    toHash.forEach((e, n) => { e.hash = hashes[n] || ''; });
+    const others = await gitArgs(['ls-files', '--others', '--exclude-standard', '-z']);
+    const extra = [];
+    for (const rel of others.split('\0').filter(Boolean)) {
+      if (protectionOf(rel)) continue;
+      try {
+        const st = await stat(resolve(APP_DIR, rel));
+        extra.push(`${rel}:${st.size}:${Math.floor(st.mtimeMs)}`);
+      } catch {
+        extra.push(`${rel}:missing`);
+      }
+    }
+    const tracked = entries.map((e) => `${e.status} ${e.rel} ${e.hash}`).sort();
+    return `${head}|${tracked.join(';')}|${extra.sort().join(';')}`;
+  } catch (error) {
+    console.warn('[Git] 工作区指纹没有取到:', error.message);
+    return null;
+  }
+}
+
+/**
+ * 提交代码改动。没有传 paths 时提交全部改动（原来的行为）；传了 paths 时只提交列出来的路径 ——
+ * “彻底删除应用”用它保证提交里只有计划内的文件，运行中的应用在同一时间写进仓库的文件不会被带进去。
+ * 返回 { committed, commitHash（短号）, commitId（完整提交号）, error }。
+ */
+export async function commitChanges(message, { paths = null } = {}) {
   try {
     if (!initialized) await initGitRepo();
     if (!initialized) return { committed: false, error: 'Git repository not initialized' };
 
-    const status = await gitExec('git status --porcelain');
+    const status = await gitExec('git -c core.quotePath=false status --porcelain');
     if (!status) {
       console.log('[Git] No changes to commit');
       return { committed: false, error: 'No changes detected' };
     }
 
-    await gitExec('git add -A');
+    // 提交信息里带着用户需求的前几个字：按参数传给 git，里面的引号、反引号、$ 都只是普通字符
+    const sanitized = String(message || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 200);
+    let only = Array.isArray(paths) && paths.length ? paths.map(String) : null;
+    if (only) {
+      // 路径按字面量匹配（文件名里的 * ? [ 不当成通配符）。已经不存在、仓库里也没有记录的路径
+      // （例如没提交过就被删掉的文件）不在提交之列
+      const literal = (rel) => `:(literal)${rel}`;
+      const tracked = new Set((await gitArgs(['ls-files', '-z', '--', ...only.map(literal)])).split('\0').filter(Boolean));
+      only = only.filter((rel) => tracked.has(rel) || existsSync(resolve(APP_DIR, rel)));
+      if (!only.length) return { committed: false, error: 'No changes detected' };
+      const spec = only.map(literal);
+      await gitArgs(['add', '-A', '--', ...spec]);
+      await gitArgs(['commit', '--quiet', '-m', sanitized, '--', ...spec]);
+    } else {
+      await gitExec('git add -A');
+      await gitArgs(['commit', '--quiet', '-m', sanitized]);
+    }
 
-    const sanitized = message.replace(/"/g, '\\"').replace(/\n/g, ' ').slice(0, 200);
-    await gitExec(`git commit -m "${sanitized}"`);
-
-    const commitHash = await gitExec('git rev-parse --short HEAD');
+    const commitId = (await gitArgs(['rev-parse', 'HEAD'])).trim();
+    const commitHash = commitId.slice(0, 7);
     console.log(`[Git] Committed: ${commitHash} - ${sanitized.slice(0, 80)}`);
 
     if (GIT_AUTO_PUSH && runtimeRepoUrl) {
@@ -189,7 +281,7 @@ export async function commitChanges(message) {
       catch (e) { console.error('[Git] Push failed (commit preserved locally):', e.message); }
     }
 
-    return { committed: true, commitHash };
+    return { committed: true, commitHash, commitId };
   } catch (error) {
     console.error('[Git] Commit failed:', error.message);
     return { committed: false, error: error.message };
@@ -222,36 +314,12 @@ export async function getCommitHistory(limit = 30) {
   }
 }
 
-export async function checkoutCommit(hash) {
-  try {
-    if (!initialized) await initGitRepo();
-    if (!initialized) throw new Error('Git repository not initialized');
-
-    const status = await gitExec('git status --porcelain');
-    if (status) {
-      await gitExec('git add -A');
-      await gitExec('git commit -m "Auto-save before rollback"');
-    }
-
-    await gitExec(`git checkout ${hash} -- .`);
-    await gitExec(`git add -A`);
-    await gitExec(`git commit -m "Rollback to ${hash}"`);
-
-    const newHash = await gitExec('git rev-parse --short HEAD');
-    console.log(`[Git] Rolled back to ${hash}, new commit: ${newHash}`);
-    return { success: true, commitHash: newHash };
-  } catch (error) {
-    console.error('[Git] Checkout failed:', error.message);
-    return { success: false, error: error.message };
-  }
-}
-
 export async function getGitStatus() {
   try {
     if (!initialized) return { initialized: false };
     const branch = await gitExec('git branch --show-current');
     const log = await gitExec('git log --oneline -5');
-    const status = await gitExec('git status --short');
+    const status = await gitExec('git -c core.quotePath=false status --short');
     return { initialized: true, branch, recentCommits: log, status, remoteConfig: getGitRemoteConfig() };
   } catch (error) {
     return { initialized: false, error: error.message };

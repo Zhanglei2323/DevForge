@@ -1,5 +1,6 @@
 import express from 'express';
 import { httpStatusOf } from '../helpers/http-status.js';
+import { ongoingMessage } from '../helpers/op-lock.js';
 import { startPublish, recheckPublish, listPublishRecords, getVersionOverview, PUBLISH_STATUSES } from '../modules/publish.js';
 
 /**
@@ -28,6 +29,9 @@ router.get('/api/publish/records', async (req, res) => {
 
 router.post('/api/publish', async (req, res) => {
   try {
+    // 版本回退、彻底删除应用正在改写代码仓库：发布要读代码仓库来构建，这时不能开始（TASK-12）。回退那一边同样会核对有没有发布在进行
+    const ongoing = ongoingMessage();
+    if (ongoing) return res.status(409).json({ success: false, error: `${ongoing}。发布没有开始` });
     res.json({ success: true, data: await startPublish({ trigger: 'api' }) });
   } catch (error) {
     res.status(httpStatusOf(error)).json({ success: false, error: error.message });

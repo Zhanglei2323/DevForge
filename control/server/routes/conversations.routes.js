@@ -12,7 +12,9 @@ import { markFinishing, unmarkFinishing, isFinishing } from '../helpers/task-eve
 import { createTask, cancelTaskForMessage, cancelTasksForConversation, removeTasksForConversation } from '../modules/task-center.js';
 import { resolveModelRuntime, getProfile } from '../modules/model-profiles.js';
 import { sqliteDb } from '../modules/sqlite.js';
-import { commitChanges } from '../modules/git.js';
+import { commitChanges, workingTreeSignature } from '../modules/git.js';
+import { recordVersion } from '../modules/versioning.js';
+import { ongoingMessage } from '../helpers/op-lock.js';
 // TASK-05：实时事件入口改为 helpers/task-events.js —— 函数同名、行为不变，只是顺带通知任务中心（modules/task-center.js）
 import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued, getProcessingList, getQueuedList } from '../helpers/task-events.js';
 import { requestQueue, abortedConversations, addToConversationQueue, removeFromConversationQueue, getConversationQueue, shiftConversationQueue, markConversationProcessing, clearConversationProcessing, isConversationBusy } from '../modules/queue.js';
@@ -196,13 +198,15 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
 
     // 查找已有会话 session_id（用于 --resume 恢复上下文）
     let sessionId = null;
+    let appProjectId = null;            // 这次任务所属的项目：写进版本记录
     try {
       const { data: convData } = await supabase
         .from('conversations')
-        .select('session_id')
+        .select('session_id, app_project_id')
         .eq('id', conversationId)
         .single();
       sessionId = convData?.session_id || null;
+      appProjectId = convData?.app_project_id || null;
     } catch {}
 
     // 首条消息时自动生成对话标题
@@ -229,6 +233,25 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
     try {
       if (existsSync(tempRootDir)) existingTempRootFiles = new Set(readdirSync(tempRootDir));
     } catch {}
+
+    // 记下任务开始前代码仓库的内容指纹（TASK-12）：任务结束时再取一次，两次不一样说明这次任务真的改动了代码。
+    // 原来只在模型登记了页面 / 技能 / 样式时才提交，模型改了已有页面却没有重新登记时就不会产生版本
+    const treeBefore = await workingTreeSignature();
+    /** 这次任务有没有真的改动代码。取不到指纹时按原来的办法：只看有没有登记页面 / 技能 / 样式 */
+    const codeChanged = async () => {
+      const after = await workingTreeSignature();
+      return !!treeBefore && !!after && after !== treeBefore;
+    };
+    /** 提交一个版本，并记下这个版本对应的应用登记 */
+    const commitVersion = async () => {
+      try {
+        const gitResult = await commitChanges(`feat: ${(content || msgContent || '').trim().slice(0, 150)}`);
+        if (gitResult.committed) {
+          console.log(`[Git] ${gitResult.commitHash}`);
+          recordVersion(gitResult.commitId, { conversationId, appProjectId, trigger: 'task' });
+        }
+      } catch (e) { console.error('[Git]', e.message); }
+    };
 
     // 快照当前路由文件，用于后续检测新增路由
     const routerFilePath = pathResolve(__dirname, '../../../app/frontend/src/router/index.js');
@@ -367,6 +390,9 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
       if (styleInfos) styleInfos.forEach(s => responseAttachments.push({ type: 'style_created', name: s.name, folder: s.folder, description: s.description }));
       // 可以停下的位置：模型回复完了，回复还没有保存
       if (await stopIfCancelled('模型已回复完毕，回复没有保存。')) return;
+      // 模型用的是“简单回复”的格式，但这次任务确实改动了代码（例如只修改了已有页面）：同样提交一个版本。
+      // 没有改动时不提交，不产生没有意义的版本
+      if (await codeChanged()) await commitVersion();
       const insertData = { conversation_id: conversationId, role: 'assistant', content: responseText, raw_output: result.rawOutput || result.stdout };
       if (responseAttachments.length > 0) insertData.attachments = responseAttachments;
 
@@ -447,12 +473,8 @@ async function processMessage({ conversationId, messageId, requestId, msgContent
 
     // 3.6 Git 自动提交代码变更。提交一旦开始就做完；还没有开始时收到中断，就不提交
     if (await stopIfCancelled(`${verify.ok ? '' : '应用验证没有通过；'}代码没有提交版本。`)) return;
-    if (pageInfos || skillInfos || styleInfos) {
-      try {
-        const gitResult = await commitChanges(`feat: ${(content || msgContent || '').trim().slice(0, 150)}`);
-        if (gitResult.committed) console.log(`[Git] ${gitResult.commitHash}`);
-      } catch (e) { console.error('[Git]', e.message); }
-    }
+    // 登记了页面 / 技能 / 样式，或者这次任务确实改动了代码：提交一个版本
+    if (pageInfos || skillInfos || styleInfos || await codeChanged()) await commitVersion();
 
     // 4. 保存助手回复（使用 Claude Code 的自然语言描述作为正文）
     const naturalText = extractNaturalText(result.stdout);
@@ -564,6 +586,9 @@ router.post('/api/conversations/:id/messages', async (req, res) => {
   if ((!content || !content.trim()) && !hasAttachments) {
     return res.status(400).json({ success: false, error: '消息不能为空' });
   }
+  // 版本回退、彻底删除应用正在改写代码仓库：这时不接收新任务（TASK-12）。那两边也会核对有没有任务在执行，两头一起把口子堵上
+  const ongoing = ongoingMessage();
+  if (ongoing) return res.status(409).json({ success: false, error: `${ongoing}。这条消息没有发送` });
 
   try {
     const supabase = getSupabase();
@@ -655,6 +680,17 @@ router.post('/api/conversations/:id/messages', async (req, res) => {
     if (requestQueue.size > 0 || requestQueue.pending > 0) {
       markQueued(conversationId);
       broadcast({ type: 'queued', conversationId, requestId });
+    }
+
+    // 保存这条消息的那一会儿，正好有版本回退或彻底删除开始了：任务不启动，如实告诉用户（响应已经发出，所以走实时消息）
+    const startedLater = ongoingMessage();
+    if (startedLater) {
+      const note = `${startedLater}。这条消息没有处理，请稍后重新发送`;
+      clearProcessing(conversationId);
+      clearConversationProcessing(conversationId);
+      try { await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: note }); } catch {}
+      broadcast({ type: 'error', conversationId, requestId, message: note });
+      return;
     }
 
     // 异步执行 Claude Code

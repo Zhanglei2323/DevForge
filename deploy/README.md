@@ -104,6 +104,7 @@ VS Code 的 Remote-SSH 可以在 `forwardPorts` 里填同样的端口。模型�
 - `tests/nginx_checks.py`：Nginx 专项检查（根路径 WebSocket 长连接、HMR、调试接口拦截、缓存头、上传体积、iframe、版本与框架标识、延迟）。
 - `tests/model_test.py`：模型链路对照测试（对话、流式输出、工具调用、会话恢复、创建与修改应用），同一组任务分别走直连与 Nginx。
 - `tests/server_unit_test.sh`（含 `server_unit_test.mjs`）：服务端单元测试——文本块拼接、任务进程回收、应用验证结果、重启互斥、页面口令不外泄。在 control 镜像的一次性容器里执行，不碰真实数据。
+- `tests/version_rollback_test.mjs`（由 `markdown_xss_test.sh` 一起执行）：版本管理的单元测试——整体回退（在临时 Git 仓库 + 内存里的“应用登记”上跑：还原 / 移除文件、同步登记、不碰业务数据 / 密钥 / 配置、任何一步失败都回到回退之前）、版本记录的存取、回退与“彻底删除应用”的互斥、工作区指纹、只提交指定路径。不联网、不调用模型。
 - `tests/stability_test.py`、`tests/fake-claude.sh`：稳定性回归——用 CLI 替身在隔离实例上重现任务取消、遗留进程回收、验证失败、服务停顿等场景，不调用模型。
 - `tests/task_flow_test.py`：在正式实例上真实调用模型，串起取消、断线重连、进程回收、并发重启的完整任务流程；修复前后各跑一次做对照。
 - `tests/payload_probe.py`：只读探针——历史消息的加载体积、页面口令是否经接口外泄。
@@ -251,7 +252,8 @@ docker run --rm --network none --entrypoint sh self-system-control:latest \
 
 | 命令 | 验证内容 |
 |---|---|
-| `bash deploy/tests/task05_server_unit_test.sh [镜像]`（加 `--tree` 测工作区代码） | 服务端单元测试（一次性容器，不碰数据）：数据库扩展的重复执行与回滚语句、模型配置、任务环境、连接测试分类、任务中心、页面访问密码、会话管理、版本与发布 |
+| `bash deploy/tests/task05_server_unit_test.sh [镜像]`（加 `--tree` 测工作区代码） | 服务端单元测试（一次性容器，不碰数据）：数据库扩展的重复执行与回滚语句、模型配置、任务环境、连接测试分类、任务中心、页面访问密码、会话管理、版本与发布、版本回退在正式环境里的接线（真实数据库 + 临时代码仓库 + 路由：影响范围与确认、登记同步、恢复点、记录文件、与任务 / 发布 / 彻底删除的互斥） |
+| `deploy/tests/version_rollback_test.mjs`（由 `markdown_xss_test.sh` 第 17 个脚本一起执行） | 版本管理的单元测试（一次性容器，不联网、不调用模型）：整体回退引擎在临时 Git 仓库上的全部步骤与失败恢复、文件与目录互换位置、应用登记的撤销与补回、做到一半时服务退出的提示、版本记录、互斥、工作区指纹（任务有没有真的改动代码）、只提交指定路径 |
 | `deploy/tests/openai_compat_test.mjs`（由 `markdown_xss_test.sh` 第 15 个脚本一起执行） | “OpenAI 兼容接口”的协议转换（一次性容器，不联网）：请求与应答两个方向的转换、工具调用与结果配对、各家服务“写法”被拒绝后的调整与记住，以及用回环 HTTP 跑协议转换网关本身（鉴权、流式 / 非流式、客户端中断、上游中途断线后继续可用） |
 | `bash deploy/tests/openai_compat_cli_test.sh [镜像]`（由 `markdown_xss_test.sh` 第 16 个脚本一起执行；`HARNESS_ERRORS=1` 再加上会重试的 429 / 500 / 503） | 镜像里**真实的 Claude Code CLI** → 协议转换网关 → 假的 OpenAI 兼容服务（一次性容器，不联网、不调用模型）：CLI 的真实请求经转换后上游收到的内容、CLI 执行工具并把结果带进下一轮、用量、上游 401 / 400 / 403 / 404 时 CLI 多快结束与显示的原因、密钥不出现在输出里 |
 | `DEVFORGE_TEST_OPENAI_BASE_URL=… DEVFORGE_TEST_OPENAI_MODEL=… DEVFORGE_TEST_API_KEY=… bash deploy/tests/openai_compat_real_test.sh [镜像]` | **真实 CLI + 真实的 OpenAI 兼容服务**（会调用模型，两次 CLI 调用）：纯文字回复一次、工具调用往返一次。密钥只从环境变量读，不输出、不落盘 |

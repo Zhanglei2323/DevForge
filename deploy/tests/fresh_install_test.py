@@ -3,7 +3,8 @@
 
   登录 → 确认是干净的初始状态、品牌是 DevForge → 配置模型并测试连接（接口 + 真实 CLI）
   → 创建项目和会话 → 执行一次真实的 AI 开发任务 → DEV 环境能看到新页面 → 发布到 PROD
-  → 修改已有页面（是否生成新版本如实记录）→ 再新增一个页面 → 回退 → 应用代码的提交作者是 DevForge Bot
+  → 修改已有页面（必须生成新版本）→ 再新增一个页面 → 回退（被修改的文件复原、之后新增的文件移除、应用登记同步撤销）
+  → 再回退到恢复点（代码和登记都回来）→ 应用代码的提交作者是 DevForge Bot；--with-no-change-task 时再让 AI 做一次不改代码的任务（不生成版本）
 
 结果标注：PASS 通过；FAIL 失败（退出码计入）；WARN 与预期不同、但原因是产品已有的行为（不计入，报告里要写明）；INFO 只记录事实；
 BLOCKED 前置的步骤没有通过、这一项没有执行（计入退出码）。模型不可用（欠费、限流等）时，依赖 AI 的检查会标成 BLOCKED 并带上失败原因。
@@ -15,7 +16,7 @@ BLOCKED 前置的步骤没有通过、这一项没有执行（计入退出码）
       --control-container t09-control --app-container t09-app-dev
 
 模型密钥只从环境变量 DEVFORGE_TEST_API_KEY 读取，只在内存里使用，不输出、不落盘。
-输出只有判定、计数与耗时；会调用三次真实模型。退出码 = 失败数。
+输出只有判定、计数与耗时；会调用三次真实模型（--with-no-change-task 时四次）。退出码 = 失败数。
 """
 import argparse
 import importlib.util
@@ -57,6 +58,7 @@ def main():
     ap.add_argument('--app-container', default='', help='应用(开发)容器名')
     ap.add_argument('--docker-wrapper', default=os.path.join(HERE, '..', 'bin', 'dkr'))
     ap.add_argument('--timeout', type=int, default=300, help='等待一次 AI 任务完成的最长秒数')
+    ap.add_argument('--with-no-change-task', action='store_true', help='再让 AI 做一次不需要改代码的任务，核对它不生成版本（多一次真实模型调用）')
     ap.add_argument('--json', default='')
     a = ap.parse_args()
     env = load_env(a.env_file)
@@ -291,13 +293,12 @@ def main():
             return False, '没有提供 --control-container'
         _, count = git('rev-list', '--count', 'HEAD')
         _, author = git('log', '-1', '--format=%an')
+        _, subject = git('log', '-1', '--format=%s')
         _, dirty = git('status', '--porcelain')
-        if int(count or 0) > int(before) and author == 'DevForge Bot':
-            return True, '提交数 %s → %s；最新提交的作者 %s' % (before, count, author)
-        # 产品原有的行为：自动提交只在 AI 登记了页面 / 技能 / 样式时触发。只改动已有页面、没有重新登记时，改动留在工作区
-        return 'WARN', '这次改动没有生成新版本：提交数仍是 %s，工作区有 %s 个未提交的文件。' \
-            '产品的自动提交只在 AI 登记了页面 / 技能 / 样式时触发，是否登记取决于模型当次的输出' % (count, len([l for l in dirty.split('\n') if l.strip()]))
-    check('版本/修改已有页面后是否生成了新版本', gated(t2, '修改页面的 AI 任务没有完成', commit_after_edit))
+        files = [l for l in dirty.split('\n') if l.strip()]
+        ok = int(count or 0) > int(before) and author == 'DevForge Bot' and subject.startswith('feat:') and not files
+        return ok, '提交数 %s → %s；最新提交的作者 %s；说明“%s…”；工作区未提交的文件 %s 个' % (before, count, author, (subject or '')[:24], len(files))
+    check('版本/修改已有页面后自动生成新版本，改动不留在工作区', gated(t2, '修改页面的 AI 任务没有完成', commit_after_edit))
 
     def task_three():
         ok, detail = run_task(
@@ -312,33 +313,66 @@ def main():
         _, count = git('rev-list', '--count', 'HEAD')
         _, author = git('log', '-1', '--format=%an')
         _, subject = git('log', '-1', '--format=%s')
-        return int(count or 0) > int(before) and author == 'DevForge Bot' and subject.startswith('feat:'), \
+        return int(count or 0) > int(before) + 1 and author == 'DevForge Bot' and subject.startswith('feat:'), \
             '提交数 %s → %s；最新提交的作者 %s；说明“%s…”' % (before, count, author, (subject or '')[:24])
     check('版本/新增页面后自动提交，提交作者是 DevForge Bot', gated(t3, '新增页面的 AI 任务没有完成', commit_after_add))
+
+    def registered_routes():
+        return [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])]
+
+    def rollback_to(commit, label):
+        """按界面的做法回退：先读影响范围（必须可以回退，并带回 token），再确认。返回 (HTTP 状态, 应答里的 data, 影响范围)"""
+        plan = J(c.get('/api/git/rollback-plan?hash=%s' % commit)).get('data') or {}
+        if not plan.get('ok'):
+            return 0, {}, plan
+        r = c.post('/api/git/checkout', json_body={'hash': commit, 'token': plan.get('token')})
+        time.sleep(3)
+        return r.status, (J(r).get('data') or {}), plan
 
     def checkout():
         if not state.get('head_v1'):
             return False, '没有可回退的版本'
         if not a.control_container:
             return False, '没有提供 --control-container'
-        r = c.post('/api/git/checkout', json_body={'hash': state['head_v1']})
-        time.sleep(3)
+        status, data, plan = rollback_to(state['head_v1'], '回退')
         _, subject = git('log', '-1', '--format=%s')
         back, kept = source_has(TEXT_V2), source_has(TEXT_V1)
-        ok = r.status == 200 and J(r).get('success') is True and back is False and kept is True
-        return ok, '回退到新增第二个页面之前的那一版（%s）-> HTTP %s；被改过的页面文字已复原=%s；说明“%s”' % (
-            state['head_v1'][:7], r.status, back is False and kept is True, (subject or '')[:30])
-    check('版本/回退到上一个版本后被修改的文件复原', gated(t3, '没有第二个页面对应的版本可回退', checkout))
+        routes = registered_routes()
+        # 回退之后：被修改的文件复原；之后新增的文件（第二个页面）移除；第二个页面的登记随之撤销；产生一个“Rollback to …”提交，并带回恢复点
+        ok = status == 200 and data.get('success') is True and back is False and kept is True and source_has(TEXT_PAGE2) is False \
+            and ROUTE2 not in routes and ROUTE in routes and (subject or '').startswith('Rollback to ') \
+            and bool((data.get('restorePoint') or {}).get('commit'))
+        state['restore_point'] = (data.get('restorePoint') or {}).get('commit')
+        return ok, '回到新增第二个页面之前的那一版（%s）-> HTTP %s；影响范围：还原 %s 个、移除 %s 个文件、撤销 %s 个登记；回退后：被改过的页面文字已复原=%s、第二个页面的文字还在=%s、第二个页面的登记已撤销=%s、第一个页面仍登记=%s；最新提交“%s”；恢复点 %s' % (
+            state['head_v1'][:7], status, (plan.get('will') or {}).get('restoreCount'), (plan.get('will') or {}).get('removeCount'),
+            len((plan.get('will') or {}).get('unregister') or []), kept, source_has(TEXT_PAGE2), ROUTE2 not in routes, ROUTE in routes, (subject or '')[:30], state['restore_point'])
+    t4 = check('版本/回退：被修改的文件复原、之后新增的文件移除、应用登记同步撤销', gated(t3, '没有第二个页面对应的版本可回退', checkout))
 
-    def leftover():
-        if not a.control_container:
-            return 'INFO', '没有提供 --control-container'
-        _, count = git('rev-list', '--count', 'HEAD')
-        return 'INFO', '回退后应用代码里还有第二个页面的文字“%s”=%s（回退只恢复旧版本里有的文件，之后新增的文件不会被删除）；' \
-            '第二个页面仍登记在应用列表里=%s；回退本身新增了版本（提交数 %s → %s）' % (
-                TEXT_PAGE2, source_has(TEXT_PAGE2), ROUTE2 in [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])],
-                before, count)
-    check('版本/回退的范围（如实记录）', gated(t3, '没有执行回退', leftover))
+    def back_to_restore_point():
+        point = state.get('restore_point')
+        if not point:
+            return False, '上一步没有带回恢复点'
+        status, data, plan = rollback_to(point, '回到恢复点')
+        _, subject = git('log', '-1', '--format=%s')
+        routes = registered_routes()
+        ok = status == 200 and data.get('success') is True and source_has(TEXT_V2) is True and source_has(TEXT_PAGE2) is True \
+            and ROUTE2 in routes and (data.get('registrations') or {}).get('restored') == 1
+        return ok, '回退到恢复点（%s）-> HTTP %s；补回登记 %s 个；回退后：改过的页面文字回来了=%s、第二个页面的文件回来了=%s、第二个页面的登记回来了=%s；最新提交“%s”' % (
+            point[:7], status, (data.get('registrations') or {}).get('restored'), source_has(TEXT_V2), source_has(TEXT_PAGE2), ROUTE2 in routes, (subject or '')[:30])
+    check('版本/回退之前自动留了恢复点：回到它，代码和应用登记都回来', gated(t4, '没有执行回退', back_to_restore_point))
+
+    def no_change_task():
+        """不改代码的任务（只是回答一个问题）：不能生成版本。"""
+        _, count0 = git('rev-list', '--count', 'HEAD')
+        _, head0 = git('rev-parse', 'HEAD')
+        ok, detail = run_task('不要修改任何文件，也不要登记页面。只回答一句话：%s 这个页面上的文字是什么？' % ROUTE, 'fresh-install-5')
+        if not ok:
+            return False, detail
+        _, count1 = git('rev-list', '--count', 'HEAD')
+        _, head1 = git('rev-parse', 'HEAD')
+        return count1 == count0 and head1 == head0, '这次任务%s；提交数 %s → %s' % (detail[:60], count0, count1)
+    if a.with_no_change_task:
+        check('版本/没有改动代码的任务不生成版本', gated(t4, '没有执行回退', no_change_task))
 
     if ws:
         ws.close()

@@ -7,7 +7,9 @@ import { fileURLToPath } from 'url';
 import { getSupabase } from '../modules/supabase.js';
 import { callClaudeCode, verifyAndFixApp } from '../modules/claude.js';
 import { restartAppProject, getAppStatus, getAppLogs, checkAppServices } from '../modules/process.js';
-import { commitChanges } from '../modules/git.js';
+import { commitChanges, workingTreeSignature } from '../modules/git.js';
+import { recordVersion } from '../modules/versioning.js';
+import { ongoingMessage } from '../helpers/op-lock.js';
 // TASK-05：实时事件入口改为 helpers/task-events.js —— 函数同名、行为不变，只是顺带通知任务中心（modules/task-center.js）
 import { broadcast, markProcessing, clearProcessing, markQueued, clearQueued } from '../helpers/task-events.js';
 import { requestQueue, abortedConversations } from '../modules/queue.js';
@@ -391,6 +393,9 @@ router.post('/api/projects/:id/request', async (req, res) => {
   if (!prompt || !prompt.trim()) {
     return res.status(400).json({ success: false, error: '请求内容不能为空' });
   }
+  // 版本回退、彻底删除应用正在改写代码仓库：这时不接收新任务（TASK-12，与对话页的发消息接口相同）
+  const ongoing = ongoingMessage();
+  if (ongoing) return res.status(409).json({ success: false, error: `${ongoing}。这次请求没有提交` });
 
   try {
     const supabase = getSupabase();
@@ -538,6 +543,20 @@ router.post('/api/projects/:id/request', async (req, res) => {
       broadcast({ type: 'queued', conversationId, requestId });
     }
 
+    // 保存这次请求的那一会儿，正好有版本回退或彻底删除开始了：任务不启动，节点标成没有执行（响应已经发出，所以走实时消息）
+    const startedLater = ongoingMessage();
+    if (startedLater) {
+      const note = `${startedLater}。这次请求没有执行，请稍后重新发送`;
+      try {
+        const content = { ...requestContent, status: 'error', error: note };
+        const { data: node } = await supabase.from('canvas_nodes').update({ content, updated_at: new Date().toISOString() }).eq('id', requestNode.id).select().single();
+        if (node) broadcast({ type: 'canvas_node_updated', projectId, node });
+      } catch {}
+      try { await supabase.from('messages').insert({ conversation_id: conversationId, role: 'system', content: note }); } catch {}
+      broadcast({ type: 'error', conversationId, requestId, message: note });
+      return;
+    }
+
     requestQueue.add(async () => {
       if (abortedConversations.has(conversationId)) {
         abortedConversations.delete(conversationId);
@@ -587,6 +606,9 @@ router.post('/api/projects/:id/request', async (req, res) => {
             beforeRoutes = parseRoutePaths(readFileSync(routerFilePath, 'utf8'));
           }
         } catch {}
+
+        // 任务开始前代码仓库的内容指纹（TASK-12）：结束时再取一次，不一样说明这次任务真的改动了代码
+        const treeBefore = await workingTreeSignature();
 
         // 执行 Claude Code（带 session 恢复）
         let result;
@@ -714,10 +736,15 @@ router.post('/api/projects/:id/request', async (req, res) => {
 
         // Git 提交。提交一旦开始就做完；还没有开始时收到中断，就不提交
         if (await stopIfCancelled(`${verify.ok ? '' : '应用验证没有通过；'}代码没有提交版本。`)) return;
-        if (pageInfos || skillInfos) {
+        // 登记了页面 / 技能，或者这次任务确实改动了代码（对话流程同样的规则，见 conversations.routes.js）：提交一个版本
+        const treeAfter = await workingTreeSignature();
+        if (pageInfos || skillInfos || (!!treeBefore && !!treeAfter && treeAfter !== treeBefore)) {
           try {
             const gitResult = await commitChanges(`feat: ${prompt.trim().slice(0, 150)}`);
-            if (gitResult.committed) console.log(`[Canvas Git] ${gitResult.commitHash}`);
+            if (gitResult.committed) {
+              console.log(`[Canvas Git] ${gitResult.commitHash}`);
+              recordVersion(gitResult.commitId, { conversationId, trigger: 'task' });
+            }
           } catch (e) { console.error('[Canvas Git]', e.message); }
         }
 

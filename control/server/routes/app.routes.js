@@ -2,6 +2,7 @@ import express from 'express';
 import { startAppProject, stopAppProject, restartAppProject, getAppStatus, getAppLogs, getControlLogs, startAppProd, stopAppProd, restartAppProd, getAppProdStatus, getAppProdLogs } from '../modules/process.js';
 import { broadcast } from '../modules/websocket.js';
 import { startPublish } from '../modules/publish.js';
+import { ongoingMessage } from '../helpers/op-lock.js';
 
 const router = express.Router();
 
@@ -104,6 +105,9 @@ router.post('/api/app-prod/stop', async (req, res) => {
 // 接口本身仍然在容器重启后立刻返回，响应里多一个 publishId，界面用它查询 /api/publish/status 得到真实结果
 router.post('/api/app-prod/restart', async (req, res) => {
   try {
+    // 版本回退、彻底删除应用正在改写代码仓库：发布要读代码仓库来构建，这时不能开始（TASK-12，与 POST /api/publish 相同）
+    const ongoing = ongoingMessage();
+    if (ongoing) return res.status(409).json({ success: false, error: `${ongoing}。发布没有开始` });
     broadcast({ type: 'status', message: '正在重启生产容器（重新构建）...' });
     let result;
     try {

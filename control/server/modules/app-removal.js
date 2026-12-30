@@ -7,6 +7,8 @@ import { analyzeOwnership, danglingRefs, checkSyntax, findRouteEntry, OWNERSHIP_
 import { httpStatusOf } from '../helpers/http-status.js';
 import { getSupabase } from './supabase.js';
 import { commitChanges } from './git.js';
+import { recordVersion } from './versioning.js';
+import { tryAcquire } from '../helpers/op-lock.js';
 import { requestQueue, getAllConversationQueues } from './queue.js';
 import { startPublish } from './publish.js';
 import { getAppProdStatus } from './process.js';
@@ -37,7 +39,6 @@ import { getAppProdStatus } from './process.js';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../app');     // 与 modules/git.js 相同：代码卷挂在 /app/app
 const SRC_DIR = path.join(APP_DIR, 'frontend/src'), SERVER_DIR = path.join(APP_DIR, 'server'), ICON_DIR = path.join(APP_DIR, 'frontend/public/pwa-icons');
 const MAX_BACKUP_BYTES = 64 * 1024 * 1024;
-let running = false;
 
 /** 生产环境的状态与发布。隔离环境里没有 docker，测试时会把这两个函数换成替身（见 deploy/tests 相关脚本） */
 export const removalHooks = {
@@ -194,10 +195,12 @@ async function rollback(state) {
 // 这些失败的原因是专门写给用户看的（不是服务端内部的报错），所以用 422：前端对 5xx 只显示状态码
 const refuse = (message) => fail(422, message);
 
-async function apply(plan, deleteData) {
-  const { page, analysis, repo, files, rel } = plan;
-  // 用户勾选了“同时删除业务数据”时，要一起删除的数据文件（主文件和它的配套文件）；没有勾选时为空
-  const dataFiles = deleteData ? plan.data.flatMap((d) => [d.file, ...d.sidecars]) : [];
+/**
+ * 删除之前的核对与备份（备份只在内存里，失败时原样恢复）。
+ * 核对过程中文件发生了变化（例如应用正在改写它），lstat / readFileSync 会直接抛错：这里统一成写给用户看的原因 ——
+ * 这时还没有改动任何东西（KNOWN-ISSUES 第 79 项）。
+ */
+function collectBackups({ files, dataFiles, analysis, rel }) {
   // 逐个核对：代码文件都在代码目录里，数据文件在 server/ 目录里；都是普通文件（不是链接、不在别的目录）
   const allowed = [SRC_DIR + path.sep, SERVER_DIR + path.sep, ICON_DIR + path.sep];
   for (const f of files) {
@@ -224,6 +227,23 @@ async function apply(plan, deleteData) {
     if (bytes > MAX_BACKUP_BYTES) throw refuse('要删除的文件太大，没有删除任何东西');
     backups.push({ file: f, data: fs.readFileSync(f), mode: st.mode, uid: st.uid, gid: st.gid });
   }
+  return { backups, danglingBefore };
+}
+
+function prepareBackups(plan) {
+  try {
+    return collectBackups(plan);
+  } catch (error) {
+    if (error && error.status) throw error;          // refuse() 给出的原因本来就是写给用户看的
+    throw refuse(`检查要删除的文件时出错（${(error && (error.code || error.message)) || '未知原因'}）：没有删除任何东西`);
+  }
+}
+
+async function apply(plan, deleteData) {
+  const { page, analysis, repo, files, rel } = plan;
+  // 用户勾选了“同时删除业务数据”时，要一起删除的数据文件（主文件和它的配套文件）；没有勾选时为空
+  const dataFiles = deleteData ? plan.data.flatMap((d) => [d.file, ...d.sidecars]) : [];
+  const { backups, danglingBefore } = prepareBackups(plan);
   const state = { backups, dirs: [], headBefore: repo.head, committed: null };
   let extraInCommit = [];
   try {
@@ -245,7 +265,9 @@ async function apply(plan, deleteData) {
     const router = analysis.edits.find((e) => e.file === analysis.route.file);
     if (findRouteEntry(fs.readFileSync(router.file, 'utf8'), page.route_path).found) throw refuse('路由登记没有去掉');
     // 4) 提交
-    const committed = await commitChanges(`chore: 删除应用「${page.title}」（${page.route_path}）及其独占代码`);
+    // 只提交计划内的路径（KNOWN-ISSUES 第 78 项）：从生成计划到提交之间，运行中的应用写进仓库目录的文件不会被一并提交
+    const planned = files.concat(dataFiles, analysis.edits.map((e) => e.file)).map(rel);
+    const committed = await commitChanges(`chore: 删除应用「${page.title}」（${page.route_path}）及其独占代码`, { paths: planned });
     if (!committed.committed) throw refuse('代码没有提交成功：' + String(committed.error || '未知原因').split('\n')[0].slice(0, 200));
     state.committed = (await git(['rev-parse', 'HEAD'])).trim();
     const expected = new Set(files.concat(dataFiles, analysis.edits.map((e) => e.file)).map(rel));
@@ -255,6 +277,8 @@ async function apply(plan, deleteData) {
       const { error } = await getSupabase().from('interactive_pages').delete().eq('id', page.id);
       if (error) throw new Error(error.message);
     } catch (error) { throw refuse('控制台里的登记没有删除成功：' + error.message); }
+    // 这个版本的记录：登记已经删除之后的状态（之后回退到这个版本时，登记以它为准）
+    recordVersion(state.committed, { appProjectId: page.app_project_id || null, trigger: 'app-removal' });
     // 6) 生产环境在运行的话重新发布，让线上不再提供这个应用
     let publish = 'skipped', publishNote = '';
     try {
@@ -279,8 +303,9 @@ async function apply(plan, deleteData) {
  * options.deleteData 为 true 时，连同影响范围里列出的、能确认只属于这个应用的业务数据文件一起删除（默认不删）。
  */
 export async function purgeApp(pageId, token, { deleteData = false } = {}) {
-  if (running) throw fail(409, '另一个删除操作正在进行，请稍后再试');
-  running = true;
+  // 与版本回退互斥（helpers/op-lock.js）：两边都带失败恢复，同时进行会互相破坏
+  const lock = tryAcquire('purge');
+  if (!lock.ok) throw fail(409, lock.heldBy === 'purge' ? '另一个删除操作正在进行，请稍后再试' : lock.message);
   try {
     if (typeof token !== 'string' || !token) throw fail(400, '缺少确认信息：请先查看影响范围，再确认删除');
     const plan = await planInternal(pageId);
@@ -288,6 +313,6 @@ export async function purgeApp(pageId, token, { deleteData = false } = {}) {
     if (plan.visible.token !== token) throw fail(409, '代码或登记在这期间有了变化，影响范围和刚才看到的不一样。请重新查看之后再确认');
     return await apply(plan, deleteData === true);
   } finally {
-    running = false;
+    lock.release();
   }
 }

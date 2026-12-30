@@ -154,6 +154,11 @@ function schedule(id) {
   activeWatch = { id, startedMs, timer: setTimeout(tick, WATCH_INTERVAL_MS) };
 }
 
+/** 是否有一次发布正在进行：发布期间会读取代码仓库，回退和“彻底删除应用”在这期间不能动它（TASK-12） */
+export function isPublishing() {
+  return !!activeWatch;
+}
+
 /** 发起到生产环境的发布：登记一条记录，调用原有的重启，然后在后台跟踪结果 */
 export async function startPublish({ trigger = 'console' } = {}) {
   if (activeWatch) throw httpError(409, '已有一次发布正在进行，请等它结束');

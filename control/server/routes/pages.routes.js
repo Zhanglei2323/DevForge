@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { getSupabase } from '../modules/supabase.js';
+import { refreshHeadVersion } from '../modules/versioning.js';
 import { getAllPages, getActivePages, registerHeartbeat } from '../modules/heartbeat.js';
 import { isSafeId, resolveInside } from '../helpers/safe-path.js';
 import { withoutPageSecret } from '../helpers/redact.js';
@@ -68,6 +69,8 @@ router.delete('/api/pages/:id', async (req, res) => {
     const supabase = getSupabase();
     const { error } = await supabase.from('interactive_pages').delete().eq('id', req.params.id);
     if (error) throw error;
+    // 只是移除了登记、代码没有变：让最新版本的记录反映现在的登记（回退到这个版本时不会把这条登记补回来）
+    await refreshHeadVersion({ trigger: 'unregister' });
     res.json({ success: true });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

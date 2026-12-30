@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 /**
  * 应用代码仓库的版本查询（TASK-05：版本与发布）。
  *
- * 只读：这里不做提交、推送、回退，也不另建版本系统 —— 回退仍然走原来的 modules/git.js 的 checkoutCommit。
+ * 只读：这里不做提交、推送、回退，也不另建版本系统 —— 回退在 modules/version-rollback.js 与 helpers/version-rollback.js（TASK-12 重做）。
  * 提供三样东西：带搜索和分页的提交历史、当前版本信息（HEAD 与未提交改动的数量）、某个提交的信息。
  * 仓库位置、执行方式与 git.js 相同（git.js 里的 gitExec 没有导出，这里按同样的参数另写一份只读版本）。
  */

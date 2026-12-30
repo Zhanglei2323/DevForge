@@ -11,6 +11,8 @@
  *   页面访问密码      modules/page-access.js           哈希与校验、路由匹配、限速、内部令牌、升级时的保护不丢失
  *   任务中心          modules/task-center.js           状态只随真实事件变化；与执行状态核对；启动恢复
  *   版本与发布        modules/git-history.js、publish  搜索分页、DEV / PROD 版本、发布结果按日志标志判定
+ *   版本回退          routes/git.routes.js、modules/version-rollback.js   正式环境的接线：影响范围与确认、登记同步、恢复点、记录文件、与任务 / 发布 / 彻底删除的互斥（TASK-12；
+ *                    回退本身的做法由 version_rollback_test.mjs 验证）
  *
  * 运行环境是一次性的容器：不挂载数据卷、不联网，docker 命令和 claude 命令换成脚本生成的替身，
  * 所以不会读写用户数据，不会调用模型，也不会碰真实的容器。真实容器上的表现由 task05_lab_test.py
@@ -834,6 +836,145 @@ await section('版本与发布', async () => {
     const records = await call('GET', '/api/publish/records?limit=3&offset=0');
     record('发布状态与历史接口', status.status === 200 && status.body.data.publishing === false && typeof status.body.data.prodRunning === 'boolean' && records.body.data.length === 3 && records.body.total >= 4, `历史共 ${records.body.total} 条`);
   } finally {
+    fastTimers(false);
+  }
+});
+
+// =====================================================================================================
+await section('版本回退：正式环境的接线', async () => {
+  // 真实的数据库、真实的代码仓库（现建在容器里的 /app/app）、真实的路由；只有 docker 是替身（回退之后重启开发容器的那一条命令）。
+  // 回退怎么做由 version_rollback_test.mjs 单独验证（临时仓库 + 内存里的登记），这里验证的是接线：
+  // 路由 ↔ 引擎 ↔ interactive_pages 表 ↔ 版本记录 ↔ 代码仓库，以及任务、发布、“彻底删除应用”与回退之间的互斥
+  const lock = await load('helpers/op-lock.js');
+  const supabase = (await load('modules/supabase.js')).getSupabase();
+  const put = (rel, text) => { mkdirSync(pathResolve(APP_DIR, rel, '..'), { recursive: true }); writeFileSync(pathResolve(APP_DIR, rel), text); };
+  const read = (rel) => readFileSync(pathResolve(APP_DIR, rel), 'utf8');
+  const has = (rel) => existsSync(pathResolve(APP_DIR, rel));
+  rmSync(APP_DIR, { recursive: true, force: true });
+  mkdirSync(APP_DIR, { recursive: true });
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Unit Test');
+  git('config', 'user.email', 'unit@example.invalid');
+  put('.gitignore', 'node_modules/\ndist/\n');
+  const ROUTER = "import Home from '../views/Home.vue';\n\nexport default [\n  { path: '/', name: 'home', component: Home },\n";
+  const routerFile = (routes) => ROUTER + routes.map((r) => `  { path: '${r}', name: '${r.slice(1)}', component: () => import('../views/${r.slice(1, 2).toUpperCase()}${r.slice(2)}.vue') },\n`).join('') + '];\n';
+  const V = 'frontend/src/views/';
+  put(V + 'Home.vue', '<template>home</template>\n');
+  // 这个数据库里还有前面各节登记的应用（代码里没有它们）：让它们的路由在代码里“还找得到”，回退就不会动它们的登记
+  const others = db.prepare('SELECT route_path FROM interactive_pages').all().map((x) => x.route_path).filter(Boolean);
+  put('frontend/src/legacy-routes.txt', `${others.join('\n')}\n`);
+  put(V + 'PageA.vue', 'A v1\n');
+  put(V + 'PageB.vue', 'B v1\n');
+  put('frontend/src/router/index.js', routerFile(['/page-a', '/page-b']));
+  git('add', '-A'); git('commit', '-q', '-m', 'feat: v1');
+  const v1 = git('rev-parse', 'HEAD').stdout.trim();
+  // 之后的一版：改了 A、去掉 B（文件和路由）、新增 C
+  put(V + 'PageA.vue', 'A v2\n');
+  rmSync(pathResolve(APP_DIR, V, 'PageB.vue'));
+  put(V + 'PageC.vue', 'C v2\n');
+  put('frontend/src/router/index.js', routerFile(['/page-a', '/page-c']));
+  git('add', '-A'); git('commit', '-q', '-m', 'feat: v2');
+  const v2 = git('rev-parse', 'HEAD').stdout.trim();
+  // 工作区里还有没提交的改动，和应用运行时写出来的一份数据文件
+  put(V + 'PageA.vue', 'A uncommitted\n');
+  put('server/data/records.json', '{"rows": 7}\n');
+  const project = (await call('POST', '/api/app-projects', { name: '回退测试用的项目' })).body.data?.id;
+  const ids = {};
+  for (const [key, title, route, extra] of [['a', '应用 A', '/page-a', {}], ['b', '应用 B', '/page-b', {}], ['c', '应用 C', '/page-c', { app_project_id: project }]]) {
+    const { data } = await supabase.from('interactive_pages').insert({ title, route_path: route, status: 'active', ...extra }).select().single();
+    ids[key] = data.id;
+  }
+  const rows = () => db.prepare('SELECT id, title, route_path, app_project_id FROM interactive_pages WHERE id IN (?, ?, ?) ORDER BY route_path').all(...Object.values(ids));
+  const routesNow = async () => (await rows()).map((x) => x.route_path);
+  const subjects = (n) => git('log', `-${n}`, '--format=%s').stdout.trim().split('\n');
+  const head = () => git('rev-parse', 'HEAD').stdout.trim();
+  const state = () => JSON.stringify({ a: has(V + 'PageA.vue') ? read(V + 'PageA.vue') : null, b: has(V + 'PageB.vue'), c: has(V + 'PageC.vue'), data: read('server/data/records.json') });
+  fastTimers(true);
+  try {
+    const plan = await call('GET', `/api/git/rollback-plan?hash=${v1}`);
+    const p = plan.body.data || {};
+    record('回退接线：影响范围（要还原 / 移除的文件、要撤销的登记、提醒）', plan.status === 200 && p.ok === true && typeof p.token === 'string' && p.token.length > 10
+      && p.will.restoreCount === 3 && p.will.remove.join() === V + 'PageC.vue' && p.will.unregister.map((x) => x.title).sort().join() === '应用 C'
+      && p.dirtyCount === 2 && p.warnings.some((w) => /未提交的改动/.test(w)) && p.affects === 'all-apps' && p.prodNeedsPublish === true,
+    `HTTP ${plan.status}；还原 ${p.will?.restoreCount}、移除 ${p.will?.removeCount}、撤销 ${p.will?.unregister?.length} 个登记；不能回退的原因=${JSON.stringify(p.reasons)}`);
+    const before = `${head()}|${state()}|${JSON.stringify(rows())}`;
+
+    const noToken = await call('POST', '/api/git/checkout', { hash: v1 });
+    const wrong = await call('POST', '/api/git/checkout', { hash: v1, token: 'not-the-token-shown-to-the-user' });
+    const bad = await call('GET', '/api/git/rollback-plan?hash=..%2F..%2Fetc');
+    record('回退接线：不带确认信息、确认信息不对、提交号不合法时都不动任何东西', noToken.status === 400 && /缺少确认信息/.test(noToken.body.error)
+      && wrong.status === 409 && /有了变化/.test(wrong.body.error) && bad.status === 400 && `${head()}|${state()}|${JSON.stringify(rows())}` === before,
+    `不带 token → ${noToken.status}「${noToken.body.error}」；token 不对 → ${wrong.status}「${wrong.body.error}」；提交号不合法 → ${bad.status}；代码、登记、提交都没有变化=${`${head()}|${state()}|${JSON.stringify(rows())}` === before}`);
+
+    const purgeHeld = lock.tryAcquire('purge');
+    const duringPurge = await call('POST', '/api/git/checkout', { hash: v1, token: p.token });
+    purgeHeld.release();
+    record('回退接线：正在“彻底删除应用”时不能回退', duringPurge.status === 409 && /彻底删除应用/.test(duringPurge.body.error) && head() === v2, `HTTP ${duringPurge.status}「${duringPurge.body.error}」`);
+
+    // 按用户看到的 token 执行（与 purge 那一次被拒绝的请求用的是同一个 token：被拒绝的请求没有改变任何东西，所以它仍然有效）
+    const first = await quiet(() => call('POST', '/api/git/checkout', { hash: v1, token: p.token }));
+    const d = first.value.body.data || {};
+    const autosave = git('rev-parse', 'HEAD~1').stdout.trim();
+    record('回退接线：执行 —— 文件回到目标版本，之后新增的文件移除，登记跟着代码走，数据文件不动', first.value.status === 200 && d.success === true
+      && d.files?.restored === 3 && d.files?.removed === 1 && d.registrations?.unregistered === 1 && d.registrations?.restored === 0 && d.devRestart === 'ok'
+      && read(V + 'PageA.vue') === 'A v1\n' && read(V + 'PageB.vue') === 'B v1\n' && !has(V + 'PageC.vue') && read('server/data/records.json') === '{"rows": 7}\n'
+      && (await routesNow()).join() === '/page-a,/page-b' && subjects(3).join('|') === `Rollback to ${v1.slice(0, 7)}|Auto-save before rollback|feat: v2`
+      && d.restorePoint?.commit === autosave.slice(0, 7) && git('show', `${autosave}:${V}PageA.vue`).stdout === 'A uncommitted\n',
+    `HTTP ${first.value.status}；还原 ${d.files?.restored}、移除 ${d.files?.removed}、撤销 ${d.registrations?.unregistered}；登记=${(await routesNow()).join(',')}；提交=${subjects(3).join(' / ')}；恢复点=${d.restorePoint?.commit}；未提交的改动在恢复点里=${git('show', `${autosave}:${V}PageA.vue`).stdout === 'A uncommitted\n'}`);
+
+    const versionsDir = pathResolve(SERVER, 'modules', '../../../data/versioning');     // 与数据库同一个目录（容器里是 /app/data）
+    const recordFiles = existsSync(`${versionsDir}/rollbacks`) ? readdirSync(`${versionsDir}/rollbacks`) : [];
+    const lastRecord = recordFiles.length ? JSON.parse(readFileSync(`${versionsDir}/rollbacks/${recordFiles[0]}`, 'utf8')) : null;
+    record('回退接线：版本记录和回退记录写在数据目录', existsSync(`${versionsDir}/versions/${head()}.json`) && existsSync(`${versionsDir}/versions/${autosave}.json`)
+      && (() => { const rec = JSON.parse(readFileSync(`${versionsDir}/versions/${head()}.json`, 'utf8')).pages.map((x) => x.id); return rec.includes(ids.a) && rec.includes(ids.b) && !rec.includes(ids.c); })()     // 这个版本的登记：A、B 在，C 不在
+      && lastRecord?.state === 'done' && lastRecord?.registrations?.removed?.length === 1,
+    `${versionsDir}：版本记录里有回退产生的版本和恢复点；回退记录 state=${lastRecord?.state}，记下了撤销的 ${lastRecord?.registrations?.removed?.length} 条登记`);
+
+    // 回到恢复点：代码回来；这个版本的代码里没有的应用（B）登记撤销、代码里有而登记里没有的（C）按记录整行补回（包括所属项目）
+    const back = await call('GET', `/api/git/rollback-plan?hash=${d.restorePoint.commit}`);
+    const bp = back.body.data || {};
+    const undone = await quiet(() => call('POST', '/api/git/checkout', { hash: d.restorePoint.commit, token: bp.token }));
+    const u = undone.value.body.data || {};
+    const cRow = (await rows()).find((x) => x.id === ids.c);
+    record('回退接线：回到恢复点 —— 代码和登记都回到回退之前（登记跟着那个版本的代码走）', back.status === 200 && bp.ok === true
+      && bp.will.restorePages.map((x) => x.title).join() === '应用 C' && bp.will.unregister.map((x) => x.title).join() === '应用 B'
+      && bp.will.restoreCount === 3 && bp.will.removeCount === 1 && bp.will.remove.join() === V + 'PageB.vue'
+      && [...bp.will.restore].sort().join() === ['frontend/src/router/index.js', V + 'PageA.vue', V + 'PageC.vue'].sort().join()
+      && undone.value.status === 200 && u.registrations?.unregistered === 1 && u.registrations?.restored === 1
+      && read(V + 'PageA.vue') === 'A uncommitted\n' && read(V + 'PageC.vue') === 'C v2\n' && !has(V + 'PageB.vue')
+      && (await routesNow()).join() === '/page-a,/page-c' && cRow?.app_project_id === project && cRow?.title === '应用 C' && git('status', '--porcelain').stdout.trim() === '',
+    `影响范围：补回 ${JSON.stringify(bp.will?.restorePages?.map((x) => x.title))}、撤销 ${JSON.stringify(bp.will?.unregister?.map((x) => x.title))}、还原 ${bp.will?.restoreCount} 个文件；执行 HTTP ${undone.value.status}，撤销 ${u.registrations?.unregistered}、补回 ${u.registrations?.restored}；登记=${(await routesNow()).join(',')}；补回的应用 C 的所属项目保持不变=${cRow?.app_project_id === project}；工作区干净=${git('status', '--porcelain').stdout.trim() === ''}`);
+
+    // 回退进行中：不接收新任务，也不开始发布（两头一起堵：回退那一边也会核对有没有任务 / 发布在进行）
+    const conv = rid('conv-rb');
+    db.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, '回退互斥', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')").run(conv);
+    const rbHeld = lock.tryAcquire('rollback');
+    const sendMessage = await call('POST', `/api/conversations/${conv}/messages`, { content: '你好' });
+    const startPub = await call('POST', '/api/publish', {});
+    const planStill = await call('GET', `/api/git/rollback-plan?hash=${v1}`);
+    rbHeld.release();
+    record('回退接线：回退进行中不接收新任务、不开始发布', sendMessage.status === 409 && /版本回退/.test(sendMessage.body.error) && /没有发送/.test(sendMessage.body.error)
+      && db.prepare('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?').get(conv).n === 0
+      && startPub.status === 409 && /版本回退/.test(startPub.body.error) && /没有开始/.test(startPub.body.error) && planStill.status === 200,
+    `发消息 → ${sendMessage.status}「${sendMessage.body.error}」，写入的消息 0 条；发布 → ${startPub.status}「${startPub.body.error}」；这期间仍然可以看影响范围=${planStill.status === 200}`);
+
+    // 开发容器重启失败：回退本身成功，如实告诉界面
+    writeFileSync(`${SANDBOX}/fail-restart`, '');
+    const again = await call('GET', `/api/git/rollback-plan?hash=${v1}`);
+    const third = await quiet(() => call('POST', '/api/git/checkout', { hash: v1, token: again.body.data?.token }));
+    rmSync(`${SANDBOX}/fail-restart`, { force: true });
+    record('回退接线：开发容器没有重启成功时如实说明（回退本身是成功的）', third.value.status === 200 && third.value.body.data?.success === true && third.value.body.data?.devRestart === 'failed' && read(V + 'PageA.vue') === 'A v1\n'
+      && third.value.body.data?.registrations?.restored === 1 && (await routesNow()).join() === '/page-a,/page-b',
+      `HTTP ${third.value.status}；devRestart=${third.value.body.data?.devRestart}；服务端日志=${(first.lines.concat(third.lines).filter((l) => /Restart after checkout failed/.test(l)).length ? '有重启失败的记录' : '没有记录')}`);
+
+    // 只是移除登记（代码没变）：之后“回到当前版本”不会把这条登记补回来
+    const removed = await call('DELETE', `/api/pages/${ids.a}`);
+    const same = await call('GET', `/api/git/rollback-plan?hash=${head()}`);
+    record('回退接线：只移除登记之后，回到当前版本不会把它补回来', removed.status === 200 && (await routesNow()).join() === '/page-b' && same.body.data?.ok === false
+      && (same.body.data?.reasons || []).some((r) => /已经与这个版本一致/.test(r)),
+    `移除登记 → HTTP ${removed.status}，剩余登记 ${(await routesNow()).length} 条；回到当前版本的影响范围：${JSON.stringify(same.body.data?.reasons)}`);
+  } finally {
+    rmSync(`${SANDBOX}/fail-restart`, { force: true });
     fastTimers(false);
   }
 });

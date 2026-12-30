@@ -8,8 +8,10 @@
  *   版本卡片   DEV 显示当前提交、说明和未提交改动数；PROD 的版本来自发布记录，取不到时明确写"无法可靠取得"和原因，
  *              不显示任何猜测出来的提交号
  *   提交历史   分页（上一页 / 下一页）；搜索在停止输入 300 毫秒后才发请求，并从第一页开始；没有匹配时有提示
- *   整体回退   两步确认：第一步说明"整体回退、影响全部应用、不支持单个项目、只改 DEV"，取消不发请求；
- *              第二步再次确认之后才提交，随后显示新提交号并刷新历史与版本；失败时显示原因
+ *   整体回退   打开确认框时先读这次回退的影响范围（TASK-12：还原 / 移除多少文件、撤销 / 补回哪些应用的登记、哪些文件不动），
+ *              第一步把它和"整体回退、影响全部应用、不支持单个项目、只改 DEV"一起说明；影响范围没读到或现在不能回退时不能继续；
+ *              取消不发请求；第二步再次确认之后才提交（带上影响范围里的 token），随后显示新提交号、恢复点并刷新历史与版本；
+ *              失败时显示原因，以及有没有恢复到回退之前
  *   发布       进行中显示真实状态并禁用按钮；收到服务端的最终结果后显示结果、停止轮询并关闭实时连接；
  *              已有发布在进行（409）时显示服务端给出的原因；"结果未确认"的记录可以重新检查；记录可以加载更多
  *   轮询       没有实时事件时按间隔读取状态，结束后停止；离开这个页面后不再轮询、实时连接关闭
@@ -64,7 +66,29 @@ function makeWorld(overrides = {}) {
     conflict: pub('pub-9', 'building'),
     publishReply: { status: 200, body: { success: true, data: null } },
     recheckReply: { status: 200, body: { success: true, data: null } },
-    checkoutReply: { status: 200, body: { success: true, data: { success: true, commitHash: 'abc1234', scope: 'repository', affects: 'all-apps', prodNeedsPublish: true } } },
+    // 回退的影响范围（GET /api/git/rollback-plan）：服务端按真实的代码仓库算出来的形状
+    planReply: { status: 200, body: { success: true, data: {
+      ok: true, reasons: [], token: 'plan-token-1', busy: false, target: short(23), head: short(24), dirtyCount: 2,
+      warnings: ['工作区有 2 处未提交的改动：回退前会先自动保存成一个提交'],
+      will: {
+        restore: ['frontend/src/views/HomePage.vue', 'server/index.js'], restoreCount: 5,
+        remove: ['server/api/y.js'], removeCount: 2,
+        unregister: [{ id: 'page-old', title: '旧看板', route: '/old-board' }],
+        restorePages: [{ route: '/board-b', title: '看板 B', from: 'record' }]
+      },
+      keep: {
+        protected: [{ path: '.env', what: '环境配置' }, { path: 'server/data/todos.json', what: '业务数据' }], protectedCount: 2,
+        ignored: [], ignoredCount: 0,
+        keptStale: [{ id: 'page-gone', title: '留着的', route: '/gone', dependents: 2 }]
+      },
+      restorePoint: { refPrefix: 'refs/devforge-restore/', note: '' }, scope: 'repository', affects: 'all-apps', prodNeedsPublish: true
+    } } },
+    plans: [],
+    checkoutReply: { status: 200, body: { success: true, data: {
+      success: true, commitHash: 'abc1234', restorePoint: { ref: 'refs/devforge-restore/20261230-000000', commit: short(24) },
+      files: { restored: 5, removed: 2, kept: 2 }, registrations: { unregistered: 1, restored: 1 },
+      scope: 'repository', affects: 'all-apps', prodNeedsPublish: true, devRestart: 'ok'
+    } } },
     checkouts: [], publishPosts: [], rechecks: [],
     ...overrides
   };
@@ -85,6 +109,10 @@ async function open(world) {
       const all = world.commits.filter(c => !q || c.message.toLowerCase().includes(q));
       const { limit, offset } = paging();
       return json({ success: true, data: all.slice(offset, offset + limit), total: all.length, limit, offset, q: query.q || '' });
+    }
+    if (ctx.path === '/api/git/rollback-plan' && ctx.method === 'GET') {
+      world.plans.push(query.hash || '');
+      return json(world.planReply.body, world.planReply.status);
     }
     if (ctx.path === '/api/git/checkout' && ctx.method === 'POST') {
       world.checkouts.push(ctx.body);
@@ -254,53 +282,117 @@ await section('整体回退', async () => {
   if (!root) return note('整体回退/打开面板', { ok: false }, '发布与版本页面（/release）里没有找到版本面板');
   const d = pg.w.document;
   const dialog = () => d.querySelector('[data-testid="rollback-dialog"]');
+  const inside = (id) => { const box = dialog(); return box ? box.querySelector(`[data-testid="${id}"]`) : null; };
   const message = () => { const el = root.querySelector('[data-testid="git-message"]'); return el ? el.textContent : ''; };
   const reads0 = { commits: count(pg, '/api/git/commits'), versions: count(pg, '/api/git/versions') };
-
-  const button = root.querySelector('[data-testid="rollback-button"]');      // 列表里第一条不是当前版本的提交
-  if (!button) return note('整体回退/历史提交上有回退入口', { ok: false }, '非当前版本的提交旁边没有"整体回退"按钮');
-  const hash = button.dataset.hash;
+  // 列表里第一条不是当前版本的提交（回退之后列表会刷新，按钮是新的元素，每次重新找）
+  const button = () => root.querySelector('[data-testid="rollback-button"]');
+  if (!button()) return note('整体回退/历史提交上有回退入口', { ok: false }, '非当前版本的提交旁边没有"整体回退"按钮');
+  const hash = button().dataset.hash;
   const commit = w.commits.find(c => c.hash === hash).commit;
+  /** 打开确认框，等影响范围读到（或者读失败） */
+  const openDialog = async () => {
+    button().click(); await flush(); await sleep(250); await flush(); await sleep(50);
+    return dialog();
+  };
+  const nextButton = () => inside('rollback-next');
+  const step = () => { const box = dialog(); return box ? box.dataset.step : ''; };
+  /** 第一步 → 第二步 → 确认，等界面把结果显示出来 */
+  const confirmAll = async () => {
+    nextButton().click(); await flush(); await sleep(50);
+    inside('rollback-confirm').click();
+    await sleep(500); await flush(); await sleep(150);
+  };
+  const lastSent = () => { try { return JSON.parse(w.checkouts.at(-1)); } catch { return null; } };
   note('整体回退/历史提交上有回退入口，当前版本没有', { ok: !root.querySelector(`[data-testid="rollback-button"][data-hash="${w.commits[0].hash}"]`) && root.textContent.includes('不支持只回退单个项目') },
     `当前版本（${w.commits[0].hash}）旁边${root.querySelector(`[data-testid="rollback-button"][data-hash="${w.commits[0].hash}"]`) ? '有' : '没有'}回退按钮；面板上有"不支持只回退单个项目"的说明=${root.textContent.includes('不支持只回退单个项目')}`);
 
-  // 第一步：说明影响范围
-  button.click(); await flush(); await sleep(50);
-  const s1 = dialog();
-  const t1 = s1 ? s1.textContent : '';
-  note('整体回退/第一步说明这是影响全部应用的整体回退', { ok: !!s1 && s1.dataset.step === '1' && t1.includes(hash) && t1.includes('整体回退') && t1.includes('会影响全部应用') && t1.includes('不支持只回退单个项目') && t1.includes('PROD') && w.checkouts.length === 0 },
-    `确认框=${s1 ? '第 ' + s1.dataset.step + ' 步' : '没有出现'}；提交号 ${hash}=${t1.includes(hash)}；提到"整体回退"=${t1.includes('整体回退')}、"会影响全部应用"=${t1.includes('会影响全部应用')}、"不支持只回退单个项目"=${t1.includes('不支持只回退单个项目')}、PROD=${t1.includes('PROD')}；此时发出的回退请求=${w.checkouts.length} 个`);
+  // 第一步：先读影响范围，连同“这是整体回退”一起说明
+  await openDialog();
+  const t1 = dialog() ? dialog().textContent : '';
+  const plan = inside('rollback-plan');
+  const planText = plan ? plan.textContent : '';
+  note('整体回退/打开确认框时先读这次的影响范围，第一步列出来', { ok: w.plans.length === 1 && w.plans[0] === commit && step() === '1' && !inside('rollback-plan-loading') && !!plan
+      && planText.includes('还原 5 个文件') && planText.includes('移除这个版本之后新增的 2 个') && planText.includes('HomePage.vue') && planText.includes('y.js')
+      && planText.includes('撤销 1 个应用的登记') && planText.includes('旧看板') && planText.includes('补回 1 个应用的登记') && planText.includes('看板 B')
+      && planText.includes('不参与回退的文件 2 个') && planText.includes('业务数据') && planText.includes('智创会话依赖') && planText.includes('回退前会先自动保存成一个提交') },
+    `读取影响范围的请求=${w.plans.length} 次（提交号 ${w.plans[0]}，应为 ${commit}）；确认框=${step() ? '第 ' + step() + ' 步' : '没有出现'}；影响范围里的文字=${JSON.stringify(planText.slice(0, 160))}`);
+  note('整体回退/第一步仍然说明这是影响全部应用的整体回退', { ok: t1.includes(hash) && t1.includes('整体回退') && t1.includes('会影响全部应用') && t1.includes('不支持只回退单个项目') && t1.includes('PROD')
+      && t1.includes('恢复点') && t1.includes('新增的、受版本管理的文件会被移除') && t1.includes('业务数据、上传文件、密钥和配置保持现状') && w.checkouts.length === 0 },
+    `提交号 ${hash}=${t1.includes(hash)}；"整体回退"=${t1.includes('整体回退')}、"会影响全部应用"=${t1.includes('会影响全部应用')}、"不支持只回退单个项目"=${t1.includes('不支持只回退单个项目')}、PROD=${t1.includes('PROD')}；此时发出的回退请求=${w.checkouts.length} 个`);
 
   // 取消：不发请求
-  s1.querySelector('[data-testid="rollback-cancel"]').click(); await flush(); await sleep(50);
+  inside('rollback-cancel').click(); await flush(); await sleep(50);
   const cancelled = !dialog() && w.checkouts.length === 0;
 
   // 继续 → 第二步：仍然不发请求
-  button.click(); await flush();
-  dialog().querySelector('[data-testid="rollback-next"]').click(); await flush(); await sleep(50);
-  const s2 = dialog();
-  const t2 = s2 ? s2.textContent : '';
-  const step2 = !!s2 && s2.dataset.step === '2' && t2.includes('再次确认') && t2.includes('全部应用') && t2.includes(hash) && w.checkouts.length === 0;
+  await openDialog();
+  nextButton().click(); await flush(); await sleep(50);
+  const t2 = dialog() ? dialog().textContent : '';
+  const step2 = step() === '2' && t2.includes('再次确认') && t2.includes('全部应用') && t2.includes(hash) && w.checkouts.length === 0;
   note('整体回退/取消不发请求；第二步再次确认之前也不发请求', { ok: cancelled && step2 },
-    `第一步点取消后确认框已关闭=${cancelled}；继续后确认框=${s2 ? '第 ' + s2.dataset.step + ' 步' : '没有出现'}，文字里有"再次确认"=${t2.includes('再次确认')}、"全部应用"=${t2.includes('全部应用')}；此时发出的回退请求=${w.checkouts.length} 个`);
+    `第一步点取消后确认框已关闭=${cancelled}；继续后确认框=${step() ? '第 ' + step() + ' 步' : '没有出现'}，文字里有"再次确认"=${t2.includes('再次确认')}、"全部应用"=${t2.includes('全部应用')}；此时发出的回退请求=${w.checkouts.length} 个`);
 
-  // 第二步确认之后才提交
-  s2.querySelector('[data-testid="rollback-confirm"]').click();
+  // 第二步确认之后才提交：请求体是提交号 + 刚才看到的影响范围里的 token
+  inside('rollback-confirm').click();
   await sleep(500); await flush(); await sleep(150);
-  let sent = null;
-  try { sent = w.checkouts.length === 1 ? JSON.parse(w.checkouts[0]) : null; } catch { /* 请求体不是 JSON */ }
+  const sent = lastSent();
   const done = message();
-  note('整体回退/第二次确认后才提交，并显示新提交号、刷新历史与版本', { ok: !!sent && sent.hash === commit && Object.keys(sent).length === 1 && !dialog() && done.includes(`已整体回退到 ${hash}`) && done.includes('abc1234') && done.includes('PROD') && count(pg, '/api/git/commits') > reads0.commits && count(pg, '/api/git/versions') > reads0.versions },
-    `回退请求的请求体=${JSON.stringify(sent)}（应为该提交的完整提交号 ${commit}）；确认框已关闭=${!dialog()}；界面提示=${JSON.stringify(done.slice(0, 90))}；之后重新读取提交历史 ${count(pg, '/api/git/commits') - reads0.commits} 次、版本 ${count(pg, '/api/git/versions') - reads0.versions} 次`);
+  note('整体回退/第二次确认后才提交（带 token），并显示新提交号、恢复点、登记的变化，刷新历史与版本', { ok: !!sent && sent.hash === commit && sent.token === 'plan-token-1' && Object.keys(sent).length === 2 && !dialog()
+      && done.includes(`已整体回退到 ${hash}`) && done.includes('abc1234') && done.includes(`恢复点 ${short(24)}`) && done.includes('撤销 1 个、补回 1 个') && done.includes('DEV 应用正在重启') && done.includes('PROD')
+      && count(pg, '/api/git/commits') > reads0.commits && count(pg, '/api/git/versions') > reads0.versions },
+    `回退请求的请求体=${JSON.stringify(sent)}（应为提交号 ${commit} 和影响范围里的 token）；确认框已关闭=${!dialog()}；界面提示=${JSON.stringify(done.slice(0, 120))}；之后重新读取提交历史 ${count(pg, '/api/git/commits') - reads0.commits} 次、版本 ${count(pg, '/api/git/versions') - reads0.versions} 次`);
 
-  // 失败：显示原因
-  w.checkoutReply = { status: 500, body: { success: false, error: 'Git repository not initialized' } };
-  button.click(); await flush();
-  dialog().querySelector('[data-testid="rollback-next"]').click(); await flush();
-  dialog().querySelector('[data-testid="rollback-confirm"]').click();
-  await sleep(500); await flush(); await sleep(100);
-  note('整体回退/失败时显示原因', { ok: w.checkouts.length === 2 && !dialog() && message().includes('回退失败') && message().includes('Git repository not initialized') },
-    `一共发出 ${w.checkouts.length} 个回退请求；界面提示=${JSON.stringify(message().slice(0, 90))}`);
+  // 影响范围没有读到：如实显示原因，不能继续；重试成功之后可以继续
+  const goodPlan = w.planReply;
+  w.planReply = { status: 500, body: { success: false, error: '代码仓库不可用' } };
+  const before = w.checkouts.length;
+  await openDialog();
+  const err = inside('rollback-plan-error');
+  const errText = err ? err.textContent : '';
+  const blockedByError = !!err && errText.includes('影响范围没有读到') && errText.includes('代码仓库不可用') && nextButton().disabled && !inside('rollback-plan');
+  nextButton().click(); await flush(); await sleep(50);
+  note('整体回退/影响范围没有读到时显示原因，不能继续', { ok: blockedByError && step() === '1' && w.checkouts.length === before },
+    `提示=${JSON.stringify(errText.slice(0, 80))}；“继续”可用=${nextButton() ? !nextButton().disabled : '没有按钮'}；点“继续”之后仍在第 ${step()} 步；发出的回退请求=${w.checkouts.length - before} 个`);
+  w.planReply = goodPlan;
+  err.querySelector('button').click(); await flush(); await sleep(250); await flush(); await sleep(50);
+  note('整体回退/重试读到影响范围后可以继续', { ok: !!inside('rollback-plan') && !nextButton().disabled && w.plans.length === 4 },
+    `重试之后影响范围=${!!inside('rollback-plan')}；“继续”可用=${nextButton() ? !nextButton().disabled : '没有按钮'}；读取影响范围一共 ${w.plans.length} 次`);
+  inside('rollback-cancel').click(); await flush(); await sleep(50);
+
+  // 现在不能回退（例如有任务在执行）：显示服务端给的原因，不能继续
+  w.planReply = { status: 200, body: { success: true, data: { ...goodPlan.body.data, ok: false, token: null, busy: true, reasons: ['有任务正在执行或排队，AI 可能正在改代码：等任务结束再回退'] } } };
+  await openDialog();
+  const blocked = inside('rollback-plan-blocked');
+  note('整体回退/现在不能回退时显示原因，不能继续', { ok: !!blocked && blocked.textContent.includes('现在不能回退到这个版本') && blocked.textContent.includes('有任务正在执行或排队') && nextButton().disabled && w.checkouts.length === before },
+    `提示=${JSON.stringify((blocked ? blocked.textContent : '').slice(0, 90))}；“继续”可用=${nextButton() ? !nextButton().disabled : '没有按钮'}；发出的回退请求=${w.checkouts.length - before} 个`);
+  inside('rollback-cancel').click(); await flush(); await sleep(50);
+  w.planReply = goodPlan;
+
+  // 失败的几种情况：都如实显示服务端给的原因
+  const failures = [
+    ['这期间代码有了变化（409）', { status: 409, body: { success: false, error: '代码或应用登记在这期间有了变化，影响范围和刚才看到的不一样。请重新查看之后再确认', reasons: ['代码或应用登记在这期间有了变化，影响范围和刚才看到的不一样。请重新查看之后再确认'] } },
+      (m) => m.includes('回退失败') && m.includes('有了变化')],
+    ['服务端出错', { status: 500, body: { success: false, error: 'Git repository not initialized' } },
+      (m) => m.includes('回退失败') && m.includes('Git repository not initialized') && !m.includes('恢复到回退之前')],
+    ['中途失败、已经恢复到回退之前', { status: 500, body: { success: false, error: 'git commit 失败', rolledBack: true, rollbackNote: '' } },
+      (m) => m.includes('git commit 失败') && m.includes('已经恢复到回退之前的状态')],
+    ['中途失败、登记没有完全放回去', { status: 500, body: { success: false, error: '数据库忙', rolledBack: false, rollbackNote: '应用登记没有完全恢复：撤销的登记「GHOST」没有放回去。被撤销的登记保存在 /app/data/versioning/rollbacks/1.json' } },
+      (m) => m.includes('没有完全恢复到回退之前的状态') && m.includes('「GHOST」没有放回去') && m.includes('versioning/rollbacks/1.json')]
+  ];
+  for (const [name, reply, okWhen] of failures) {
+    w.checkoutReply = reply;
+    await openDialog();
+    await confirmAll();
+    const m = message();
+    note(`整体回退/失败时显示原因：${name}`, { ok: w.checkouts.length > before && !dialog() && okWhen(m) }, `界面提示=${JSON.stringify(m.slice(0, 130))}`);
+  }
+  // 回退成功、但预览服务没有自动重启：如实说明
+  w.checkoutReply = { status: 200, body: { ...makeWorld().checkoutReply.body, data: { ...makeWorld().checkoutReply.body.data, devRestart: 'failed' } } };
+  await openDialog();
+  await confirmAll();
+  note('整体回退/预览服务没有自动重启成功时如实说明', { ok: message().includes('已整体回退到') && message().includes('DEV 预览服务没有自动重启成功') && !message().includes('DEV 应用正在重启') },
+    `界面提示=${JSON.stringify(message().slice(0, 130))}`);
   note('整体回退/运行期间没有报错', { ok: pg.problems.length === 0 }, problems(pg));
   pg.close();
 });

@@ -229,24 +229,25 @@ def cleanup(c, dk, pre, conv_ids, R):
         R.add('清理 · 应用代码', None, '未还原：%s；测试页面文件保留在应用中' % why)
         return
 
+    # 产品自带的回退接口，会重启应用。TASK-12 起：先读影响范围，带着其中的 token 确认；目标版本之后新增的文件由回退自己移除，
+    # 不用在这里手动删（这里只核对：影响范围里要移除的就是本次测试新增的文件）
+    plan = (c.get('/api/git/rollback-plan?hash=%s' % pre['head']).json() or {}).get('data') or {}
     added = [p for p in (git_out(dk, 'diff', '--name-only', '--diff-filter=A', pre['head'], 'HEAD') or '').split('\n')
              if p and not p.startswith(('temp/', '.claude/'))]
-    safe = [p for p in added if not p.startswith('/') and '..' not in p.split('/')]
-    removed = 0
-    if added and len(safe) == len(added):
-        r = dk.run('exec', CONTROL_CONTAINER, 'rm', '-f', '--', *['%s/%s' % (APP_REPO, p) for p in safe])
-        removed = len(safe) if r.returncode == 0 else 0
-    r = c.post('/api/git/checkout', {'hash': pre['head']})        # 产品自带的回滚接口，会重启应用
-    ready = wait_app_ready(CURRENT['app'], limit=120)
-    left = [p for p in (git_out(dk, 'diff', '--name-only', pre['head'], 'HEAD') or '').split('\n')
+    will_remove = sorted((plan.get('will') or {}).get('remove') or [])
+    planned = bool(plan.get('ok')) and will_remove == sorted(added)
+    r_status = 0
+    if planned:
+        r_status = c.post('/api/git/checkout', {'hash': pre['head'], 'token': plan.get('token')}).status
+    ready = wait_app_ready(CURRENT['app'], limit=120) if r_status == 200 else False
+    left = [p for p in (git_out(dk, 'diff', '--name-status', pre['head'], 'HEAD') or '').split('\n')
             if p and not p.startswith(('temp/', '.claude/'))]
     clean = git_out(dk, 'status', '--porcelain') == ''
     same_src = list_src(dk) == pre['src']
-    R.add('清理 · 应用代码', r.status == 200 and ready and not left and clean and same_src,
-          '回滚接口 HTTP %s；删除测试新增文件 %d 个；应用已恢复=%s；与测试前仍有差异的文件 %d 个；工作区干净=%s；前端源码与测试前一致=%s' % (
-              r.status, removed, ready, len(left), clean, same_src))
-
-
+    R.add('清理 · 应用代码', planned and r_status == 200 and ready and not left and clean and same_src,
+          '影响范围里要移除的文件=%s（本次测试新增 %d 个）；回退接口 HTTP %s；应用已恢复=%s；与测试前仍有差异的文件 %d 个；工作区干净=%s；前端源码与测试前一致=%s%s' % (
+              '一致' if planned else '不一致：%s' % str(will_remove)[:120], len(added), r_status, ready, len(left), clean, same_src,
+              '' if plan.get('ok') else '；不能回退：%s' % str(plan.get('reasons'))[:160]))
 CURRENT = {}   # main() 中填入 app，供 cleanup 使用
 
 

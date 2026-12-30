@@ -195,16 +195,37 @@
                 <h4 class="text-[15px] font-semibold text-fg">整体回退到 {{ rollback.hash }}？</h4>
               </div>
               <p class="text-[13px] text-fg-2 break-words">{{ rollback.message }}</p>
+
+              <!-- 这次回退的影响范围：打开时先算出来给用户看；确认时把它带的 token 一起提交（TASK-12） -->
+              <p v-if="rollback.planLoading" class="text-xs text-fg-3 mt-3" data-testid="rollback-plan-loading">正在计算这次回退的影响范围…</p>
+              <div v-else-if="rollback.planError" class="notice notice-err mt-2 !text-[12px]" data-testid="rollback-plan-error">
+                <i class="ph ph-warning-circle"></i><span>影响范围没有读到：{{ rollback.planError }}</span>
+                <button type="button" class="btn btn-sm ml-2 shrink-0" @click="loadRollbackPlan">重试</button>
+              </div>
+              <div v-else-if="rollback.plan && !rollback.plan.ok" class="notice notice-warn mt-2 !text-[12px]" data-testid="rollback-plan-blocked">
+                <i class="ph ph-warning"></i><span>现在不能回退到这个版本：{{ (rollback.plan.reasons || []).join('；') }}</span>
+              </div>
+              <ul v-else-if="rollback.plan" class="mt-3 space-y-1.5 text-xs text-fg-2 list-disc pl-4 leading-5" data-testid="rollback-plan">
+                <li data-testid="rollback-plan-files">还原 {{ rollback.plan.will.restoreCount }} 个文件，移除这个版本之后新增的 {{ rollback.plan.will.removeCount }} 个受版本管理的文件。
+                  <span v-if="rollback.plan.will.restore.length || rollback.plan.will.remove.length" class="text-fg-3 break-all">{{ planExamples([...rollback.plan.will.restore, ...rollback.plan.will.remove]) }}</span></li>
+                <li v-if="rollback.plan.will.unregister.length" data-testid="rollback-plan-unregister">控制台里撤销 {{ rollback.plan.will.unregister.length }} 个应用的登记（这个版本的代码里已经没有它们）：{{ planTitles(rollback.plan.will.unregister) }}。</li>
+                <li v-if="rollback.plan.will.restorePages.length" data-testid="rollback-plan-restore-pages">补回 {{ rollback.plan.will.restorePages.length }} 个应用的登记（这个版本的代码里有、控制台里没有）：{{ planTitles(rollback.plan.will.restorePages) }}。</li>
+                <li v-if="rollback.plan.keep.keptStale && rollback.plan.keep.keptStale.length">这些应用的代码在这个版本里已经找不到，但仍有智创会话依赖，登记保留不动：{{ planTitles(rollback.plan.keep.keptStale) }}。</li>
+                <li v-if="rollback.plan.keep.protectedCount || rollback.plan.keep.ignoredCount" data-testid="rollback-plan-keep">保持现状、不参与回退的文件 {{ rollback.plan.keep.protectedCount + rollback.plan.keep.ignoredCount }} 个（业务数据、上传文件、密钥、环境配置等）。
+                  <span class="text-fg-3 break-all">{{ planExamples([...rollback.plan.keep.protected.map(p => p.path), ...rollback.plan.keep.ignored]) }}</span></li>
+                <li v-for="w in rollback.plan.warnings" :key="w" data-testid="rollback-plan-warning">{{ w }}</li>
+              </ul>
+
               <ul class="mt-3 space-y-1.5 text-xs text-fg-2 list-disc pl-4 leading-5">
                 <li>所有应用共用同一个代码仓库，这是<b class="text-fg">整体回退</b>，会影响全部应用（不支持只回退单个项目）。</li>
                 <li>只回退 DEV 的代码，开发环境会自动重启；PROD 不变，要重新发布后才会变化。</li>
-                <li>回退前的代码会先自动保存成一个提交，已有的历史版本不会被删除。</li>
-                <li>这个版本里已有的文件会还原成当时的内容；这个版本之后新建的文件不会被删除。</li>
+                <li>回退前的代码会先自动保存成一个提交，并另记一个恢复点；已有的历史版本不会被删除。</li>
+                <li>这个版本里已有的文件会还原成当时的内容；这个版本之后新增的、受版本管理的文件会被移除。业务数据、上传文件、密钥和配置保持现状。</li>
               </ul>
             </div>
             <div class="grid grid-cols-2 border-t border-line">
               <button data-testid="rollback-cancel" @click="closeRollback" class="btn btn-ghost rounded-none h-12">取消</button>
-              <button data-testid="rollback-next" @click="rollback.step = 2" class="btn rounded-none h-12 text-warn border-l border-line bg-amber-50/60 hover:bg-amber-50">继续</button>
+              <button data-testid="rollback-next" @click="rollback.step = 2" :disabled="!canContinue" class="btn rounded-none h-12 text-warn border-l border-line bg-amber-50/60 hover:bg-amber-50">继续</button>
             </div>
           </template>
 
@@ -362,10 +383,42 @@ watch(searchInput, (value) => {
 const gitMessage = ref('')
 const gitMessageError = ref(false)
 // step：0 = 没有打开；1 = 说明影响范围；2 = 再次确认
-const rollback = ref({ step: 0, hash: '', commit: '', message: '' })
+// plan 是服务端算出来的这次回退的影响范围（GET /api/git/rollback-plan），带着一个 token：确认时提交回去，
+// 服务端重新计算一遍，和用户刚才看到的不一致就拒绝。planError：影响范围没有读到的原因
+const rollback = ref({ step: 0, hash: '', commit: '', message: '', plan: null, planLoading: false, planError: '' })
+
+// 影响范围里最多列出几个文件名；其余只给数量
+const planExamples = (list) => {
+  const names = (list || []).filter(Boolean)
+  if (!names.length) return ''
+  const shown = names.slice(0, 4).map((p) => p.split('/').pop()).join('、')
+  return names.length > 4 ? `${shown} 等 ${names.length} 个` : shown
+}
+const planTitles = (items) => (items || []).map((x) => x.title || x.route || x.id).join('、')
+
+// 影响范围读到、并且现在可以回退，才能进入下一步
+const canContinue = computed(() => !rollback.value.planLoading && !rollback.value.planError && !!rollback.value.plan && rollback.value.plan.ok === true && !!rollback.value.token)
 
 function askCheckout(c) {
-  rollback.value = { step: 1, hash: c.hash, commit: c.commit || c.hash, message: c.message }
+  rollback.value = { step: 1, hash: c.hash, commit: c.commit || c.hash, message: c.message, plan: null, planLoading: true, planError: '', token: '' }
+  loadRollbackPlan()
+}
+
+/** 读取这次回退的影响范围。对话框已经关掉时不再写入 */
+async function loadRollbackPlan() {
+  const target = rollback.value
+  if (!target.commit || !target.step) return
+  rollback.value = { ...target, planLoading: true, planError: '' }
+  try {
+    const r = await fetch(`${API}/api/git/rollback-plan?hash=${encodeURIComponent(target.commit)}`)
+    const d = await r.json().catch(() => ({}))
+    if (!r.ok || !d.success || !d.data) throw new Error((d && d.error) || `请求失败（HTTP ${r.status}）`)
+    if (!rollback.value.step || rollback.value.commit !== target.commit) return
+    rollback.value = { ...rollback.value, plan: d.data, token: d.data.token || '', planLoading: false }
+  } catch (e) {
+    if (!rollback.value.step || rollback.value.commit !== target.commit) return
+    rollback.value = { ...rollback.value, planLoading: false, planError: (e && e.message) || '网络错误' }
+  }
 }
 
 function closeRollback() {
@@ -378,16 +431,27 @@ async function confirmRollback() {
   gitLoading.value = true
   gitMessage.value = ''
   try {
+    // token：用户刚看到的影响范围里带的那个。这期间代码或应用登记有了变化的话，服务端会拒绝并说明原因
     const r = await fetch(`${API}/api/git/checkout`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hash: target.commit })
+      body: JSON.stringify({ hash: target.commit, token: target.token })
     })
     const d = await r.json()
     if (d.success && d.data && d.data.success !== false) {
-      gitMessage.value = `已整体回退到 ${target.hash}（新提交 ${d.data.commitHash || ''}）。DEV 应用正在重启；PROD 没有变化，需要重新发布。`
+      const done = []
+      const regs = d.data.registrations || {}
+      if (regs.unregistered || regs.restored) done.push(`应用登记撤销 ${regs.unregistered || 0} 个、补回 ${regs.restored || 0} 个`)
+      const restore = d.data.restorePoint && d.data.restorePoint.commit ? `，恢复点 ${d.data.restorePoint.commit}` : ''
+      // 预览容器重启没有成功时如实说明：预览里可能还是回退之前的代码，依赖清单有变化时也没有重新安装
+      const dev = d.data.devRestart === 'failed' ? 'DEV 预览服务没有自动重启成功，请手动重启' : 'DEV 应用正在重启'
+      gitMessage.value = `已整体回退到 ${target.hash}（新提交 ${d.data.commitHash || ''}${restore}）${done.length ? `，${done.join('；')}` : ''}。${dev}；PROD 没有变化，需要重新发布。`
       gitMessageError.value = false
     } else {
-      gitMessage.value = `回退失败: ${(d.data && d.data.error) || d.error || '未知错误'}`
+      // 回退中途失败时，服务端会带回“有没有恢复到回退之前”：如实显示
+      let after = ''
+      if (d.rolledBack === false) after = `。没有完全恢复到回退之前的状态${d.rollbackNote ? `：${d.rollbackNote}` : ''}`
+      else if (d.rolledBack === true) after = '。已经恢复到回退之前的状态，代码和登记都没有变化'
+      gitMessage.value = `回退失败: ${(d.data && d.data.error) || d.error || '未知错误'}${after}`
       gitMessageError.value = true
     }
   } catch (e) {
