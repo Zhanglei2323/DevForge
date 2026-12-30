@@ -5,7 +5,8 @@
   → 创建项目和会话 → 执行一次真实的 AI 开发任务 → DEV 环境能看到新页面 → 发布到 PROD
   → 修改已有页面（必须生成新版本）→ 再新增一个页面 → 回退（被修改的文件复原、之后新增的文件移除、应用登记同步撤销）
   → 再回退到恢复点（代码和登记都回来）→ 应用代码的提交作者是 DevForge Bot
-  可选（各多一次真实模型调用）：--with-delete-task 再让 AI 删除一个页面（生成版本），回退后文件和登记都回来；
+  可选（各多一次真实模型调用）：--with-delete-task 再让 AI 删除一个页面（生成版本），回退后文件回来、代码目录里不多出文件
+  （AI 删掉页面代码之后，控制台里的登记不会自动撤销：它没有撤销登记的途径，这一项记成 WARN，KNOWN-ISSUES 第 101 项）；
   --with-no-change-task 再让 AI 做一次不改代码的任务（不生成版本）；
   --with-second-project 再在另一个项目里让 AI 新增一个页面（版本记录记下它所属的项目；另一个项目的代码和登记不受影响；
   回退的影响范围如实写明是整个代码仓库——现在不支持只回退单个项目，这一项记成 WARN，不计入退出码）
@@ -65,7 +66,8 @@ def main():
     ap.add_argument('--docker-wrapper', default=os.path.join(HERE, '..', 'bin', 'dkr'))
     ap.add_argument('--timeout', type=int, default=300, help='等待一次 AI 任务完成的最长秒数')
     ap.add_argument('--with-no-change-task', action='store_true', help='再让 AI 做一次不需要改代码的任务，核对它不生成版本（多一次真实模型调用）')
-    ap.add_argument('--with-delete-task', action='store_true', help='再让 AI 删除一个页面并取消登记（多一次真实模型调用），核对它生成版本、回退后文件和登记都回来')
+    ap.add_argument('--with-delete-task', action='store_true', help='再让 AI 删除一个页面（多一次真实模型调用），核对它生成版本、回退后文件回来、不多出文件；'
+                                                               '控制台里的登记不会自动撤销（已知限制），记成 WARN')
     ap.add_argument('--with-second-project', action='store_true', help='再在另一个项目里让 AI 新增一个页面（多一次真实模型调用），核对版本记录的项目归属')
     ap.add_argument('--json', default='')
     a = ap.parse_args()
@@ -231,10 +233,12 @@ def main():
     task_ok = check('AI 任务/描述需求后 AI 生成了新页面', gated(state['model_ok'], '模型连接测试没有通过，AI 任务不会成功', task_one))
 
     def source_has(text):
+        """代码目录里有没有这段文字。按磁盘上的文件找（不限于受版本管理的文件）：回退之后如果多出来一个不在版本管理里的文件，
+        只看受版本管理的文件是发现不了的"""
         if not a.control_container:
             return None
-        rc, out = git('grep', '-l', text, '--', 'frontend/src')
-        return rc == 0 and bool(out)
+        r = dk.run('exec', a.control_container, 'grep', '-rlF', '--', text, '/app/app/frontend/src', timeout=60)
+        return r.returncode == 0
 
     def page_registered():
         routes = [p.get('route_path') for p in (J(c.get('/api/pages')).get('data') or [])]
@@ -383,9 +387,14 @@ def main():
                 return False, detail
             _, count1 = git('rev-list', '--count', 'HEAD')
             gone, unregistered = source_has(TEXT_PAGE2) is False, ROUTE2 not in registered_routes()
-            return int(count1 or 0) == int(count0 or 0) + 1 and gone and unregistered, \
-                '%s；提交数 %s → %s；页面的文件还在=%s；登记还在=%s' % (detail[:60], count0, count1, source_has(TEXT_PAGE2), ROUTE2 in registered_routes())
-        t5 = check('版本/删除页面文件并取消登记的 AI 任务也生成版本', gated(t4, '没有执行回退', delete_task))
+            note = '%s；提交数 %s → %s；页面的文件还在=%s；登记还在=%s' % (detail[:60], count0, count1, source_has(TEXT_PAGE2), ROUTE2 in registered_routes())
+            if not (int(count1 or 0) == int(count0 or 0) + 1 and gone):
+                return False, note
+            # 文件删掉了、版本也生成了：通过。登记还在，是产品已有的限制 —— AI 没有撤销登记的途径，它只能登记页面
+            # （KNOWN-ISSUES 第 101 项）：记成 WARN，不计入失败；撤销登记可以在控制台里做，或者回退到删除之前的版本
+            return ('PASS' if unregistered else 'WARN'), note
+        check('版本/删除页面文件的 AI 任务也生成版本', gated(t4, '没有执行回退', delete_task))
+        t5 = rows[-1]['result'] in ('PASS', 'WARN')      # 登记没有自动撤销时这一项是 WARN，后面的回退照常验证
 
         def rollback_after_delete():
             head = state.get('head_before_delete')
@@ -394,12 +403,15 @@ def main():
             status, data, plan = rollback_to(head, '删除之后回退')
             _, subject = git('log', '-1', '--format=%s')
             routes = registered_routes()
+            _, dirty = git('status', '--porcelain', '--untracked-files=all')
             ok = status == 200 and data.get('success') is True and source_has(TEXT_PAGE2) is True and ROUTE2 in routes \
-                and (subject or '').startswith('Rollback to ')
-            return ok, '回到删除之前的那一版（%s）-> HTTP %s；影响范围：还原 %s 个文件、补回 %s 个登记；回退后：被删的文件回来了=%s、登记回来了=%s；最新提交“%s”' % (
-                head[:7], status, (plan.get('will') or {}).get('restoreCount'), len((plan.get('will') or {}).get('restorePages') or []),
-                source_has(TEXT_PAGE2), ROUTE2 in routes, (subject or '')[:30])
-        check('版本/回退：被删除的文件复原、被取消的登记补回来', gated(t5, '删除页面的 AI 任务没有完成', rollback_after_delete))
+                and (subject or '').startswith('Rollback to ') and not dirty
+            return ok, ('回到删除之前的那一版（%s）-> HTTP %s；影响范围：还原 %s 个文件、移除 %s 个文件、补回 %s 个登记；回退后：被删的文件回来了=%s'
+                        '（按磁盘上的文件找，不限于受版本管理的）、登记在=%s、代码目录里多出来的文件 %s 个；最新提交“%s”') % (
+                head[:7], status, (plan.get('will') or {}).get('restoreCount'), (plan.get('will') or {}).get('removeCount'),
+                len((plan.get('will') or {}).get('restorePages') or []), source_has(TEXT_PAGE2), ROUTE2 in routes,
+                len([x for x in (dirty or '').splitlines() if x.strip()]), (subject or '')[:30])
+        check('版本/回退：被删除的文件复原、应用登记与代码对得上、不多出文件', gated(t5, '删除页面的 AI 任务没有完成', rollback_after_delete))
 
     # ---- 可选：另一个项目里的任务：版本记录记下它所属的项目；回退范围是整个代码仓库（如实记成 WARN） ----------------------
     if a.with_second_project:
@@ -434,8 +446,11 @@ def main():
         def other_project_untouched():
             routes = registered_routes()
             ok = source_has(TEXT_V2) is True and source_has(TEXT_PAGE2) is True and ROUTE in routes and ROUTE2 in routes
-            return ok, '项目 A 的页面：改过的文字还在=%s、第二个页面的文件还在=%s；登记：%s=%s、%s=%s' % (
-                source_has(TEXT_V2), source_has(TEXT_PAGE2), ROUTE, ROUTE in routes, ROUTE2, ROUTE2 in routes)
+            # 项目 B 的任务那次提交改了哪些文件（只记录，供报告核对：应当只有项目 B 自己的页面和路由表）
+            _, changed = git('diff', '--name-only', 'HEAD~1', 'HEAD') if a.control_container else (0, '')
+            files = [x.strip() for x in (changed or '').splitlines() if x.strip()]
+            return ok, '项目 A 的页面：改过的文字还在=%s、第二个页面的文件还在=%s；登记：%s=%s、%s=%s；项目 B 的任务那次提交改了 %s 个文件：%s' % (
+                source_has(TEXT_V2), source_has(TEXT_PAGE2), ROUTE, ROUTE in routes, ROUTE2, ROUTE2 in routes, len(files), '、'.join(files[:6]))
         check('版本/另一个项目的任务不影响这个项目的代码和登记', gated(t6, '项目 B 的 AI 任务没有完成', other_project_untouched))
 
         def rollback_scope():

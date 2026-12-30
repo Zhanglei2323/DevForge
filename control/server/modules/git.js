@@ -3,7 +3,7 @@ import { existsSync } from 'fs';
 import { writeFile, readFile, mkdir, stat } from 'fs/promises';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { protectionOf } from '../helpers/version-rollback.js';
+import { protectionOf, parseNameStatus } from '../helpers/version-rollback.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -206,15 +206,11 @@ export async function workingTreeSignature() {
     if (!initialized) return null;
     const head = (await gitArgs(['rev-parse', '--verify', '--quiet', 'HEAD']).catch(() => '')).trim();
     if (!head) return null;                 // 一个提交都没有：没有可比的基准
-    const raw = await gitArgs(['diff', '--name-status', '-z', '--no-color', 'HEAD', '--']);
-    const tokens = raw.split('\0');
-    const entries = [];
-    for (let i = 0; i < tokens.length && tokens[i] !== '';) {
-      const status = tokens[i][0];
-      const rel = tokens[i + 1];
-      i += status === 'C' || status === 'R' ? 3 : 2;
-      if (!protectionOf(rel)) entries.push({ status, rel, hash: '' });
-    }
+    // --no-renames：暂存区里有一次改名时，git 默认把它报成一行“改名”，旧路径在磁盘上已经没有了，
+    // 逐个取内容哈希会失败，整个指纹就取不到（会退回“登记了页面才算有改动”的判断方式）。分开算：旧路径是删除，新路径是新增
+    const entries = parseNameStatus(await gitArgs(['diff', '--no-renames', '--name-status', '-z', '--no-color', 'HEAD', '--']))
+      .filter((e) => !protectionOf(e.path))
+      .map((e) => ({ status: e.status, rel: e.path, hash: '' }));
     // 改动过的文件逐个取内容哈希（一次调用）。文件名里有换行的没法按行列出：只记状态和路径
     const toHash = entries.filter((e) => e.status !== 'D' && !e.rel.includes('\n'));
     const hashes = toHash.length ? (await gitArgs(['hash-object', '--stdin-paths'], { input: toHash.map((e) => e.rel).join('\n') + '\n' })).split('\n') : [];

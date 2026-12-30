@@ -21,6 +21,7 @@ import { execFile } from 'child_process';
  *   1. git read-tree <目标版本>          暂存区变成目标版本的内容（工作区这时还没动）
  *   2. 受保护路径的暂存记录改回现在的样子  它们不参与这次回退，提交里也保持原样
  *   3. 删除计划里要移走的文件（逐个路径），顺手去掉因此变空的目录
+ *      （计划按 git diff --no-renames 列出：之后挪过位置的文件，旧位置还原、新位置移走，各算一个路径）
  *   4. git checkout-index                把要还原的文件从暂存区写到工作区
  *      （先删后写：同一个位置上，一个版本是文件、另一个版本是目录时，两种顺序里只有这一种走得通）
  *   5. 核对：除了受保护的路径，工作区和暂存区都与目标版本一致
@@ -88,6 +89,29 @@ export function extractRoutes(source) {
   if (/\bpath\s*:\s*[^'"`\s]/.test(code)) reliable = false;
   if (/\bpath\s*:\s*$/.test(code)) reliable = false;       // path 换行之后再写值
   return { paths, reliable };
+}
+
+/**
+ * git diff --name-status -z 输出的条目：{ status, path }，path 都按“这个路径要怎么处理”给出。
+ * 普通条目占两个字段（状态、路径）。改名（R）和复制（C）占三个字段（状态、旧路径、新路径），按两个路径算：
+ * 改名的旧路径在目标版本里、现在没有（要还原），新路径现在有、目标版本里没有（要移走）；复制的新路径要移走，旧路径两边都有。
+ * 调用 git 时带了 --no-renames，正常不会出现 R / C；这里照常按三个字段解析，是防止那个参数以后被去掉时又漏掉新路径。
+ */
+export function parseNameStatus(raw) {
+  const tokens = String(raw || '').split('\0');
+  const entries = [];
+  for (let i = 0; i < tokens.length && tokens[i] !== '';) {
+    const status = tokens[i][0];
+    if (status === 'R' || status === 'C') {
+      if (status === 'R') entries.push({ status: 'D', path: tokens[i + 1] });
+      entries.push({ status: 'A', path: tokens[i + 2] });
+      i += 3;
+    } else {
+      entries.push({ status, path: tokens[i + 1] });
+      i += 2;
+    }
+  }
+  return entries;
 }
 
 /** 把路由变成一个看得懂的标题：/t11-close-c → T11 close c */
@@ -158,17 +182,12 @@ export function createRollbackEngine({ appDir, dataDir, db, store, activity, hoo
   const out = async (args, options) => (await git(args, options)).stdout;
   const revParse = async (what) => (await out(['rev-parse', '--verify', '--quiet', what])).trim();
 
-  /** <commit> 与工作区（或暂存区）之间有差别的受管文件：M 修改、D 工作区里没有、T 类型变了、A 目标版本里没有 */
+  /** <commit> 与工作区（或暂存区）之间有差别的受管文件：M 修改、D 工作区里没有、T 类型变了、A 目标版本里没有
+   *  一律带 --no-renames。git 默认开着改名识别：目标版本里的旧文件和之后新增的、内容相近的文件（AI 先后做的两个页面、
+   *  挪过位置的文件）会被配成一行“改名”，这样清单里就没有新文件，回退之后它留在磁盘上、不在版本管理里（TASK-12 验收时实际遇到过）。
+   *  仓库配置里 diff.renames 的设置（含 copies）被这个参数盖掉；输出仍然按“改名 / 复制占三个字段”解析（见 parseNameStatus） */
   async function diffEntries(commit, { cached = false } = {}) {
-    const raw = await out(['diff', '--name-status', '-z', '--no-color', ...(cached ? ['--cached'] : []), commit, '--']);
-    const tokens = raw.split('\0');
-    const entries = [];
-    for (let i = 0; i < tokens.length && tokens[i] !== '';) {
-      const status = tokens[i][0];
-      entries.push({ status, path: tokens[i + 1] });
-      i += status === 'C' || status === 'R' ? 3 : 2;
-    }
-    return entries;
+    return parseNameStatus(await out(['diff', '--no-renames', '--name-status', '-z', '--no-color', ...(cached ? ['--cached'] : []), commit, '--']));
   }
 
   const listTree = async (commit) => new Set((await out(['ls-tree', '-r', '-z', '--name-only', commit])).split('\0').filter(Boolean));

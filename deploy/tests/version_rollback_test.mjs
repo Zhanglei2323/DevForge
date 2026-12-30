@@ -19,7 +19,7 @@ import { pathToFileURL } from 'node:url';
 
 const SERVER = process.env.SS_SERVER_ROOT || '/server';
 const load = (rel, base = SERVER) => import(pathToFileURL(path.join(base, rel)).href);
-const { createRollbackEngine, protectionOf, extractRoutes } = await load('helpers/version-rollback.js');
+const { createRollbackEngine, protectionOf, extractRoutes, parseNameStatus } = await load('helpers/version-rollback.js');
 const { createVersionStore } = await load('helpers/version-store.js');
 const lock = await load('helpers/op-lock.js');
 
@@ -179,6 +179,63 @@ test('回退：被修改和被删除的文件还原、之后新增的受管文�
   // 全程没有用过 git clean、git reset --hard
   assert.equal(calls.some((c) => /\bclean\b/.test(c) || /reset\s+--hard/.test(c)), false, calls.filter((c) => /clean|--hard/.test(c)).join('\n'));
   assert.equal(records().at(-1).state, 'done');
+});
+
+test('回退：之后被改名 / 移动的文件，旧位置还原、新位置移走，磁盘上不留脱离版本管理的文件', async () => {
+  // git diff 默认开着“改名识别”：目标版本里的旧文件和现在的新文件内容相近（一模一样，或一半以上相同）时，git 把它们配成一行 R<相似度>。
+  // 只按这一行处理，就只还原了旧文件，新文件留在磁盘上、不在版本管理里（TASK-12 验收时实际遇到：AI 先后做的两个页面内容相近）
+  fs.rmSync(REPO, { recursive: true, force: true });
+  const page = '<template>\n  <main class="page">\n    <h1>Old</h1>\n    <p>正文</p>\n  </main>\n</template>\n';
+  write(REPO, 'frontend/src/router/index.js', ROUTER_HEAD + routeLine('/a') + '];\n');
+  write(REPO, 'frontend/src/views/HomePage.vue', 'home\n');
+  write(REPO, 'frontend/src/views/APage.vue', 'A\n');
+  write(REPO, 'frontend/src/views/old/index.vue', page);
+  write(REPO, 'server/api/x.js', 'export const x = 1;\n');
+  git(REPO, 'init', '-q', '-b', 'master');
+  git(REPO, 'config', 'user.name', 'Test');
+  git(REPO, 'config', 'user.email', 'test@example.invalid');
+  const c1 = commitAll('feat: target version');
+  // 之后：一个页面原样挪了位置（一模一样的改名）；接口文件改名时又多了一行（内容大半相同）
+  rm('frontend/src/views/old/index.vue');
+  write(REPO, 'frontend/src/views/moved/index.vue', page);
+  rm('server/api/x.js');
+  write(REPO, 'server/api/y.js', 'export const x = 1;\nexport const y = 2;\n');
+  const c2 = commitAll('feat: moved and renamed');
+  // 前提：这一组差异在 git 看来确实都是“改名”，否则这个用例验证不到那一行
+  const paired = git(REPO, 'diff', '--name-status', c1, c2, '--').split('\n').filter((line) => /^R/.test(line));
+  assert.equal(paired.length, 2, paired.join('\n'));
+
+  const { engine } = setup({ a: row('a', '/a') });
+  const plan = await engine.plan(c1);
+  assert.equal(plan.visible.ok, true, JSON.stringify(plan.visible.reasons));
+  // 旧位置的两个文件要还原，新位置的两个文件要移走：四个路径，不是两行
+  assert.equal(plan.visible.will.restoreCount, 2);
+  assert.equal(plan.visible.will.removeCount, 2);
+  assert.deepEqual(plan.visible.will.remove, ['frontend/src/views/moved/index.vue', 'server/api/y.js']);
+  const result = await engine.execute(c1, plan.visible.token);
+  assert.equal(result.success, true);
+  assert.deepEqual(result.files, { restored: 2, removed: 2, kept: 0 });
+  assert.equal(read('frontend/src/views/old/index.vue'), page);
+  assert.equal(read('server/api/x.js'), 'export const x = 1;\n');
+  assert.equal(exists('frontend/src/views/moved'), false);                   // 变空的目录一并去掉
+  assert.equal(exists('server/api/y.js'), false);
+  // 回退之前没有脱离版本管理的文件，回退之后也不能多出来；回退产生的提交与目标版本完全一样
+  assert.equal(git(REPO, 'status', '--porcelain', '--untracked-files=all'), '');
+  assert.equal(git(REPO, 'diff', '--name-status', c1, 'HEAD', '--'), '');
+  assert.equal(git(REPO, 'ls-files', '--others', '--exclude-standard'), '');
+  // 仓库配置里打开了改名识别（甚至识别成复制）也一样
+  git(REPO, 'config', 'diff.renames', 'copies');
+  assert.equal(git(REPO, 'status', '--porcelain', '--untracked-files=all'), '');
+});
+
+test('git diff --name-status 的解析：普通条目一个路径；改名、复制各算两个路径，不漏掉新路径', () => {
+  assert.deepEqual(parseNameStatus('M\0a.js\0D\0b.js\0A\0c.js\0T\0d.js\0'), [
+    { status: 'M', path: 'a.js' }, { status: 'D', path: 'b.js' }, { status: 'A', path: 'c.js' }, { status: 'T', path: 'd.js' }]);
+  // 改名：旧路径在目标版本里、现在没有（要还原）；新路径现在有、目标版本里没有（要移走）
+  assert.deepEqual(parseNameStatus('R100\0old/new.js\0src/new.js\0'), [{ status: 'D', path: 'old/new.js' }, { status: 'A', path: 'src/new.js' }]);
+  // 复制：旧路径两边都有，不用动；新路径要移走
+  assert.deepEqual(parseNameStatus('C073\0a.js\0b.js\0M\0a.js\0'), [{ status: 'A', path: 'b.js' }, { status: 'M', path: 'a.js' }]);
+  assert.deepEqual(parseNameStatus(''), []);
 });
 
 test('回退：应用登记跟着代码走 —— 代码里没有的撤销、有依赖的保留、缺的按版本记录补回；回退到恢复点时登记也回来', async () => {
@@ -686,7 +743,15 @@ test('工作区指纹：改动受版本管理的文件、新增未跟踪文件�
   const removed = await gitModule.workingTreeSignature();
   assert.notEqual(removed, first);
   git(REPO, 'add', '-A');
-  assert.notEqual(await gitModule.workingTreeSignature(), first);             // 加进暂存区之后仍然是一次改动
+  const added = await gitModule.workingTreeSignature();
+  assert.notEqual(added, first);                                             // 加进暂存区之后仍然是一次改动
+  // 暂存区里是一次改名（旧文件已经不在，新文件加进了暂存区）：git 会把它报成一行“改名”，指纹仍要取得到（取不到会退回“登记了页面才算有改动”的判断方式）
+  git(REPO, 'mv', 'frontend/src/views/HomePage.vue', 'frontend/src/views/Renamed.vue');
+  const staged = await gitModule.workingTreeSignature();
+  assert.equal(typeof staged, 'string');
+  assert.notEqual(staged, added);
+  git(REPO, 'mv', 'frontend/src/views/Renamed.vue', 'frontend/src/views/HomePage.vue');
+  assert.equal(await gitModule.workingTreeSignature(), added);                // 改名撤掉：指纹回到原样
   assert.equal(await gitModule.getHeadCommit(), git(REPO, 'rev-parse', 'HEAD'));
 });
 
