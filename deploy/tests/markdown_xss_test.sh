@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  前端渲染安全与行为测试：在 control 镜像里执行十七个脚本。
+#  前端渲染安全与行为测试：在 control 镜像里执行十七个脚本，另有一个不需要 Docker 的 bash 单测（第 18 个）。
 #
 #   1. markdown_xss_test.mjs               加载应用自己的渲染模块，用攻击语料和正常语料验证消毒效果（TASK-04B 的 S1）
 #   2. frontend_bundle_test.mjs            在 jsdom 里启动"构建出的前端"，给界面喂一条带攻击写法的回复和一条流式输出，
@@ -20,16 +20,19 @@
 #  13. console_relay_test.mjs           应用端“控制台接口转发与重新授权地址”的纯 node 单测（TASK-11-CLOSE；被测文件取自工作区 app/server/routes）
 #  14. frontend_env_links_test.mjs      从控制台打开开发 / 生产环境时用的链接：判断本身的纯 node 单测 + 顶栏菜单与应用行里链接的 jsdom 实测
 #                                          （TASK-11-CLOSE；判断取自工作区 control/frontend/src/utils）
-  15. openai_compat_test.mjs            “OpenAI 兼容接口”的协议转换：Anthropic Messages ⇄ OpenAI Chat Completions 的纯 node 单测，
-                                          以及用回环 HTTP 跑协议转换网关（鉴权、流式 / 非流式、上游出错、密钥不外泄、客户端中断）
-                                          （TASK-12 期间追加的服务提供方；被测文件取自工作区 control/server）
-  16. openai_compat_cli_test.sh         用镜像里真实的 Claude Code CLI 走一遍：CLI → 协议转换网关 → 假的 OpenAI 兼容服务。
-                                          不调用模型、不联网；验证 CLI 的真实请求经转换后是否正确、转换回来的应答 CLI 能否正常使用
-                                          （执行工具并把结果带进下一轮）、上游报错时 CLI 多快结束且原因准确
-  17. version_rollback_test.mjs          版本管理的纯 node 单测：整体回退引擎（在临时 git 仓库 + 内存里的“应用登记”上跑：还原 / 移除文件、
-                                          同步应用登记、不碰业务数据 / 密钥 / 配置、任何一步失败都回到回退之前）、版本记录的存取、
-                                          回退与“彻底删除应用”的互斥、工作区指纹（任务有没有真的改动代码）、只提交指定路径
-                                          （TASK-12；被测文件取自工作区 control/server）
+#  15. openai_compat_test.mjs            “OpenAI 兼容接口”的协议转换：Anthropic Messages ⇄ OpenAI Chat Completions 的纯 node 单测，
+#                                          以及用回环 HTTP 跑协议转换网关（鉴权、流式 / 非流式、上游出错、密钥不外泄、客户端中断）
+#                                          （TASK-12 期间追加的服务提供方；被测文件取自工作区 control/server）
+#  16. openai_compat_cli_test.sh         用镜像里真实的 Claude Code CLI 走一遍：CLI → 协议转换网关 → 假的 OpenAI 兼容服务。
+#                                          不调用模型、不联网；验证 CLI 的真实请求经转换后是否正确、转换回来的应答 CLI 能否正常使用
+#                                          （执行工具并把结果带进下一轮）、上游报错时 CLI 多快结束且原因准确
+#  17. version_rollback_test.mjs          版本管理的纯 node 单测：整体回退引擎（在临时 git 仓库 + 内存里的“应用登记”上跑：还原 / 移除文件、
+#                                          同步应用登记、不碰业务数据 / 密钥 / 配置、任何一步失败都回到回退之前）、版本记录的存取、
+#                                          回退与“彻底删除应用”的互斥、工作区指纹（任务有没有真的改动代码）、只提交指定路径
+#                                          （TASK-12；被测文件取自工作区 control/server）
+#  18. release_unit_test.sh              发布脚本里两处安全判断的纯 bash 单测：切换之前“控制台里有没有不能被打断的事”（有 AI 任务在执行、
+#                                          正在发布时不切换，读不到状态也不切换）、候选应用镜像的生产入口是不是正常启动
+#                                          （TASK-12；被测文件取自工作区 deploy/bin/release-lib.sh；不需要 Docker，不联网）
 #  第 2–7、9–11、14 个脚本在 jsdom 里运行，都不是浏览器测试：能证明的是界面操作走通了、发出了什么请求、渲染出什么 DOM，页面观感仍需人工确认。
 #
 #  测试专用的 jsdom 装在 deploy/.run/test-deps/ 下（首次运行时安装），
@@ -45,7 +48,7 @@
 #    SS_DIST_DIR=<目录> bash deploy/tests/markdown_xss_test.sh [镜像]        # 第 2–7、9–11、14 个脚本改测这个目录里的构建产物（TASK-11）：
 #                                                                      #   bash deploy/tests/frontend_source_build.sh <目录> 会用工作区源码构建出这样一份，
 #                                                                      #   用来在打包镜像之前验证前端的修改；其余脚本不受影响
-#  十七个脚本都会执行；退出码 = 失败数不为 0 的第一个脚本的失败数。
+#  十八个脚本都会执行；退出码 = 失败数不为 0 的第一个脚本的失败数。
 # =============================================================================
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -108,73 +111,73 @@ run_step() {     # 每个脚本都执行；记下第一个失败脚本的失败�
     "$@" || status=$?
     if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 }
-echo "### 1/17 渲染模块（markdown_xss_test.mjs）"
+echo "### 1/18 渲染模块（markdown_xss_test.mjs）"
 run_step run_node_baseline /tests/markdown_xss_test.mjs
 echo
-echo "### 2/17 构建产物（frontend_bundle_test.mjs）"
+echo "### 2/18 构建产物（frontend_bundle_test.mjs）"
 run_step run_node_baseline /tests/frontend_bundle_test.mjs
 echo
-echo "### 3/17 前端行为（frontend_behavior_test.mjs）"
+echo "### 3/18 前端行为（frontend_behavior_test.mjs）"
 run_step run_node /tests/frontend_behavior_test.mjs
 echo
-echo "### 4/17 模型配置与任务中心界面（frontend_profiles_tasks_test.mjs）"
+echo "### 4/18 模型配置与任务中心界面（frontend_profiles_tasks_test.mjs）"
 run_step run_node /tests/frontend_profiles_tasks_test.mjs
 echo
-echo "### 5/17 版本与发布界面（frontend_publish_test.mjs）"
+echo "### 5/18 版本与发布界面（frontend_publish_test.mjs）"
 run_step run_node /tests/frontend_publish_test.mjs
 echo
-echo "### 6/17 可视化编辑界面（frontend_visual_edit_test.mjs）"
+echo "### 6/18 可视化编辑界面（frontend_visual_edit_test.mjs）"
 run_step run_node /tests/frontend_visual_edit_test.mjs
 echo
-echo "### 7/17 会话 / 项目 / 访问密码界面（frontend_task05_workspace_test.mjs）"
+echo "### 7/18 会话 / 项目 / 访问密码界面（frontend_task05_workspace_test.mjs）"
 run_step run_node /tests/frontend_task05_workspace_test.mjs
 echo
-echo "### 8/17 可视化编辑消息协议（visual_edit_protocol_test.mjs，纯 node 单测）"
+echo "### 8/18 可视化编辑消息协议（visual_edit_protocol_test.mjs，纯 node 单测）"
 status=0
 dc run --rm --network none \
     -v "$ROOT/deploy/tests":/tests:ro -v "$ROOT/control/frontend/src/utils":/utils:ro \
     --entrypoint node "$IMAGE" --no-warnings --test /tests/visual_edit_protocol_test.mjs || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-echo "### 9/17 品牌、登录、全局布局与新增页面（frontend_brand_ui_test.mjs，TASK-06）"
+echo "### 9/18 品牌、登录、全局布局与新增页面（frontend_brand_ui_test.mjs，TASK-06）"
 run_step run_node /tests/frontend_brand_ui_test.mjs
 echo
-echo "### 10/17 跨设备访问与异常处理（frontend_cross_device_test.mjs，TASK-11）"
+echo "### 10/18 跨设备访问与异常处理（frontend_cross_device_test.mjs，TASK-11）"
 run_step run_node /tests/frontend_cross_device_test.mjs
 echo
-echo "### 11/17 删除应用对话框（frontend_app_delete_test.mjs，TASK-11-FINAL）"
+echo "### 11/18 删除应用对话框（frontend_app_delete_test.mjs，TASK-11-FINAL）"
 run_step run_node /tests/frontend_app_delete_test.mjs
 echo
-echo "### 12/17 应用资源归属分析与登记改写（app_removal_test.mjs，纯 node 单测，TASK-11-FINAL）"
+echo "### 12/18 应用资源归属分析与登记改写（app_removal_test.mjs，纯 node 单测，TASK-11-FINAL）"
 status=0
 dc run --rm --network none \
     -v "$ROOT/deploy/tests":/tests:ro -v "$ROOT/control/server/helpers":/helpers:ro \
     --entrypoint node "$IMAGE" --no-warnings --test /tests/app_removal_test.mjs || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-echo "### 13/17 应用端：控制台接口的转发与重新授权地址（console_relay_test.mjs，纯 node 单测，TASK-11-CLOSE）"
+echo "### 13/18 应用端：控制台接口的转发与重新授权地址（console_relay_test.mjs，纯 node 单测，TASK-11-CLOSE）"
 status=0
 dc run --rm --network none \
     -v "$ROOT/deploy/tests":/tests:ro -v "$ROOT/app/server/routes":/repo/app/server/routes:ro \
     --entrypoint node "$IMAGE" --no-warnings --test --test-timeout=30000 /tests/console_relay_test.mjs || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-echo "### 14/17 从控制台打开开发 / 生产环境的链接（frontend_env_links_test.mjs，TASK-11-CLOSE）"
+echo "### 14/18 从控制台打开开发 / 生产环境的链接（frontend_env_links_test.mjs，TASK-11-CLOSE）"
 run_step run_node /tests/frontend_env_links_test.mjs
 echo
-echo "### 15/17 “OpenAI 兼容接口”的协议转换（openai_compat_test.mjs，纯 node 单测，TASK-12）"
+echo "### 15/18 “OpenAI 兼容接口”的协议转换（openai_compat_test.mjs，纯 node 单测，TASK-12）"
 status=0
 dc run --rm --network none \
     -v "$ROOT/deploy/tests":/tests:ro -v "$ROOT/control/server":/server:ro \
     --entrypoint node "$IMAGE" --no-warnings --test --test-timeout=60000 /tests/openai_compat_test.mjs || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-echo "### 16/17 用真实 Claude Code CLI 验证协议转换（openai_compat_cli_test.sh，不调用模型，TASK-12）"
+echo "### 16/18 用真实 Claude Code CLI 验证协议转换（openai_compat_cli_test.sh，不调用模型，TASK-12）"
 status=0
 bash "$ROOT/deploy/tests/openai_compat_cli_test.sh" "$IMAGE" || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-echo "### 17/17 版本管理：整体回退、版本记录、互斥、工作区指纹（version_rollback_test.mjs，纯 node 单测，TASK-12）"
+echo "### 17/18 版本管理：整体回退、版本记录、互斥、工作区指纹（version_rollback_test.mjs，纯 node 单测，TASK-12）"
 status=0
 # 不联网、不挂载数据卷、不调用模型；代码仓库是测试里现建的临时仓库（在容器自己的 /tmp 里）
 dc run --rm --network none --memory 700m \
@@ -182,5 +185,10 @@ dc run --rm --network none --memory 700m \
     --entrypoint node "$IMAGE" --no-warnings --test --test-timeout=120000 /tests/version_rollback_test.mjs || status=$?
 if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
 echo
-[ "$FAILS" = 0 ] && echo "十七个脚本全部通过" || echo "有脚本失败（第一个失败脚本的失败数=$FAILS）"
+echo "### 18/18 发布脚本的两处安全判断：切换前控制台是否空闲、候选镜像的生产入口是否正常（release_unit_test.sh，纯 bash 单测，不需要 Docker，TASK-12）"
+status=0
+bash "$ROOT/deploy/tests/release_unit_test.sh" || status=$?
+if [ "$status" != 0 ] && [ "$FAILS" = 0 ]; then FAILS=$status; fi
+echo
+[ "$FAILS" = 0 ] && echo "十八个脚本全部通过" || echo "有脚本失败（第一个失败脚本的失败数=$FAILS）"
 exit "$FAILS"

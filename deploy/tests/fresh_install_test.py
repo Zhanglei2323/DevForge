@@ -4,7 +4,11 @@
   登录 → 确认是干净的初始状态、品牌是 DevForge → 配置模型并测试连接（接口 + 真实 CLI）
   → 创建项目和会话 → 执行一次真实的 AI 开发任务 → DEV 环境能看到新页面 → 发布到 PROD
   → 修改已有页面（必须生成新版本）→ 再新增一个页面 → 回退（被修改的文件复原、之后新增的文件移除、应用登记同步撤销）
-  → 再回退到恢复点（代码和登记都回来）→ 应用代码的提交作者是 DevForge Bot；--with-no-change-task 时再让 AI 做一次不改代码的任务（不生成版本）
+  → 再回退到恢复点（代码和登记都回来）→ 应用代码的提交作者是 DevForge Bot
+  可选（各多一次真实模型调用）：--with-delete-task 再让 AI 删除一个页面（生成版本），回退后文件和登记都回来；
+  --with-no-change-task 再让 AI 做一次不改代码的任务（不生成版本）；
+  --with-second-project 再在另一个项目里让 AI 新增一个页面（版本记录记下它所属的项目；另一个项目的代码和登记不受影响；
+  回退的影响范围如实写明是整个代码仓库——现在不支持只回退单个项目，这一项记成 WARN，不计入退出码）
 
 结果标注：PASS 通过；FAIL 失败（退出码计入）；WARN 与预期不同、但原因是产品已有的行为（不计入，报告里要写明）；INFO 只记录事实；
 BLOCKED 前置的步骤没有通过、这一项没有执行（计入退出码）。模型不可用（欠费、限流等）时，依赖 AI 的检查会标成 BLOCKED 并带上失败原因。
@@ -16,7 +20,7 @@ BLOCKED 前置的步骤没有通过、这一项没有执行（计入退出码）
       --control-container t09-control --app-container t09-app-dev
 
 模型密钥只从环境变量 DEVFORGE_TEST_API_KEY 读取，只在内存里使用，不输出、不落盘。
-输出只有判定、计数与耗时；会调用三次真实模型（--with-no-change-task 时四次）。退出码 = 失败数。
+输出只有判定、计数与耗时；会调用三次真实模型（每加一个可选项多一次），另有两次连接测试（接口一次、CLI 一次）。退出码 = 失败数。
 """
 import argparse
 import importlib.util
@@ -40,6 +44,8 @@ Client, WebSocket, Docker, load_env = st.Client, st.WebSocket, st.Docker, st.loa
 
 ROUTE = '/hello-devforge'
 ROUTE2 = '/hello-devforge-2'
+ROUTE_B = '/hello-project-b'         # 第二个项目里的页面
+TEXT_PAGE_B = 'Hello Project B'      # 第二个项目页面上的文字（与前面的文字不能互为子串）
 TEXT_V1 = 'Hello DevForge'          # 第一个页面最初的样子
 TEXT_V2 = 'Goodbye DevForge'        # 让 AI 把第一个页面改成的样子（与 TEXT_V1 不能互为子串，否则分不清是否复原）
 TEXT_PAGE2 = 'Second DevForge Page'  # 第二个页面上的文字
@@ -59,6 +65,8 @@ def main():
     ap.add_argument('--docker-wrapper', default=os.path.join(HERE, '..', 'bin', 'dkr'))
     ap.add_argument('--timeout', type=int, default=300, help='等待一次 AI 任务完成的最长秒数')
     ap.add_argument('--with-no-change-task', action='store_true', help='再让 AI 做一次不需要改代码的任务，核对它不生成版本（多一次真实模型调用）')
+    ap.add_argument('--with-delete-task', action='store_true', help='再让 AI 删除一个页面并取消登记（多一次真实模型调用），核对它生成版本、回退后文件和登记都回来')
+    ap.add_argument('--with-second-project', action='store_true', help='再在另一个项目里让 AI 新增一个页面（多一次真实模型调用），核对版本记录的项目归属')
     ap.add_argument('--json', default='')
     a = ap.parse_args()
     env = load_env(a.env_file)
@@ -360,6 +368,91 @@ def main():
         return ok, '回退到恢复点（%s）-> HTTP %s；补回登记 %s 个；回退后：改过的页面文字回来了=%s、第二个页面的文件回来了=%s、第二个页面的登记回来了=%s；最新提交“%s”' % (
             point[:7], status, (data.get('registrations') or {}).get('restored'), source_has(TEXT_V2), source_has(TEXT_PAGE2), ROUTE2 in routes, (subject or '')[:30])
     check('版本/回退之前自动留了恢复点：回到它，代码和应用登记都回来', gated(t4, '没有执行回退', back_to_restore_point))
+
+    # ---- 可选：删除文件的任务也要生成版本；回退之后文件和登记都回来 ------------------------------------------------
+    if a.with_delete_task:
+        def delete_task():
+            if not a.control_container:
+                return False, '没有提供 --control-container'
+            _, count0 = git('rev-list', '--count', 'HEAD')
+            _, head0 = git('rev-parse', 'HEAD')
+            state['head_before_delete'] = head0
+            ok, detail = run_task('请删除应用里的页面 %s：删掉这个页面的文件，并取消它在应用页面里的登记。不要改动其他页面，'
+                                  '不需要安装新的依赖，也不要运行耗时很长的命令。' % ROUTE2, 'fresh-install-6')
+            if not ok:
+                return False, detail
+            _, count1 = git('rev-list', '--count', 'HEAD')
+            gone, unregistered = source_has(TEXT_PAGE2) is False, ROUTE2 not in registered_routes()
+            return int(count1 or 0) == int(count0 or 0) + 1 and gone and unregistered, \
+                '%s；提交数 %s → %s；页面的文件还在=%s；登记还在=%s' % (detail[:60], count0, count1, source_has(TEXT_PAGE2), ROUTE2 in registered_routes())
+        t5 = check('版本/删除页面文件并取消登记的 AI 任务也生成版本', gated(t4, '没有执行回退', delete_task))
+
+        def rollback_after_delete():
+            head = state.get('head_before_delete')
+            if not head:
+                return False, '上一步没有记下删除之前的提交'
+            status, data, plan = rollback_to(head, '删除之后回退')
+            _, subject = git('log', '-1', '--format=%s')
+            routes = registered_routes()
+            ok = status == 200 and data.get('success') is True and source_has(TEXT_PAGE2) is True and ROUTE2 in routes \
+                and (subject or '').startswith('Rollback to ')
+            return ok, '回到删除之前的那一版（%s）-> HTTP %s；影响范围：还原 %s 个文件、补回 %s 个登记；回退后：被删的文件回来了=%s、登记回来了=%s；最新提交“%s”' % (
+                head[:7], status, (plan.get('will') or {}).get('restoreCount'), len((plan.get('will') or {}).get('restorePages') or []),
+                source_has(TEXT_PAGE2), ROUTE2 in routes, (subject or '')[:30])
+        check('版本/回退：被删除的文件复原、被取消的登记补回来', gated(t5, '删除页面的 AI 任务没有完成', rollback_after_delete))
+
+    # ---- 可选：另一个项目里的任务：版本记录记下它所属的项目；回退范围是整个代码仓库（如实记成 WARN） ----------------------
+    if a.with_second_project:
+        def project_b_task():
+            r = c.post('/api/app-projects', json_body={'name': '验收项目 B', 'description': '版本归属验证'})
+            pid = (J(r).get('data') or {}).get('id')
+            if r.status != 200 or not pid:
+                return False, '新建项目 B -> HTTP %s' % r.status
+            state['project_b'] = pid
+            saved, state['project'] = state.get('project'), pid
+            try:
+                ok, detail = run_task('这是一个全新安装后的验证任务。请在这个应用里新增一个页面：路由 %s，页面正中显示一行文字“%s”（大号字号即可），'
+                                      '并把它登记为应用页面。不要改动其他页面，不需要安装新的依赖，也不要运行耗时很长的命令。' % (ROUTE_B, TEXT_PAGE_B), 'fresh-install-7')
+            finally:
+                state['project'] = saved
+            if not ok or not a.control_container:
+                return False, detail
+            _, head = git('rev-parse', 'HEAD')
+            state['head_after_b'] = head
+            rr = dk.run('exec', a.control_container, 'cat', '/app/data/versioning/versions/%s.json' % head, timeout=30)
+            try:
+                meta = (json.loads(rr.stdout.decode('utf-8', 'replace')) or {}).get('meta') or {}
+            except ValueError:
+                meta = {}
+            routes = registered_routes()
+            mine = meta.get('appProjectId') == pid and meta.get('trigger') == 'task'
+            return mine and source_has(TEXT_PAGE_B) and ROUTE_B in routes, \
+                '最新提交 %s 的版本记录：所属项目=项目 B %s、来源 %s；新页面的文件在=%s、已登记=%s' % (
+                    head[:7], '是' if mine else '否（记录里是 %s）' % meta.get('appProjectId'), meta.get('trigger'), source_has(TEXT_PAGE_B), ROUTE_B in routes)
+        t6 = check('版本/另一个项目里的 AI 任务：版本记录记下它所属的项目', gated(t4, '没有执行回退', project_b_task))
+
+        def other_project_untouched():
+            routes = registered_routes()
+            ok = source_has(TEXT_V2) is True and source_has(TEXT_PAGE2) is True and ROUTE in routes and ROUTE2 in routes
+            return ok, '项目 A 的页面：改过的文字还在=%s、第二个页面的文件还在=%s；登记：%s=%s、%s=%s' % (
+                source_has(TEXT_V2), source_has(TEXT_PAGE2), ROUTE, ROUTE in routes, ROUTE2, ROUTE2 in routes)
+        check('版本/另一个项目的任务不影响这个项目的代码和登记', gated(t6, '项目 B 的 AI 任务没有完成', other_project_untouched))
+
+        def rollback_scope():
+            """回退的范围：所有应用共用一个代码仓库，回退会动到另一个项目的文件和登记（KNOWN-ISSUES 第 81 项）。只读影响范围，不执行"""
+            head = state.get('head_after_b')
+            if not head:
+                return False, '上一步没有记下项目 B 任务之后的提交'
+            _, before_b = git('rev-parse', 'HEAD~1')
+            pages = {p.get('route_path'): p.get('id') for p in (J(c.get('/api/pages')).get('data') or [])}
+            plan = J(c.get('/api/git/rollback-plan?hash=%s' % before_b)).get('data') or {}
+            will = json.dumps(plan.get('will') or {}, ensure_ascii=False)
+            hit = (pages.get(ROUTE_B) or '') in will or ROUTE_B in will
+            ok = plan.get('ok') is True and plan.get('affects') == 'all-apps' and hit
+            return ('WARN' if ok else False), \
+                '回到项目 B 任务之前的那一版：可以回退=%s，影响范围=%s，影响范围里列出了项目 B 的页面=%s —— 回退按整个代码仓库进行，不分项目（已知限制）' % (
+                    plan.get('ok'), plan.get('affects'), hit)
+        check('版本/回退范围：如实写明是整个代码仓库（不支持只回退单个项目）', gated(t6, '项目 B 的 AI 任务没有完成', rollback_scope))
 
     def no_change_task():
         """不改代码的任务（只是回答一个问题）：不能生成版本。"""

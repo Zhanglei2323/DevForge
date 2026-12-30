@@ -6,8 +6,9 @@
 #      cd DevForge
 #      bash install.sh
 #
-#  在一台全新的 Ubuntu 24.04 服务器上从零装好 DevForge；重复执行就是“升级 / 修复”：
+#  在一台全新的 Ubuntu 24.04 服务器上从零装好 DevForge。安装中断后重复执行就是“修复”：
 #  重新构建镜像（没变化的层直接用缓存）并按新配置重建容器。已有的 .env 和数据不会被改动。
+#  实例已经在运行、要换版本时，用 bash deploy/release.sh <提交号>：先在独立的目录里构建、健康检查通过后才切换，可以回滚。
 #
 #  它做的事（每一步失败都会说明原因和处理办法）：
 #    1. 检查操作系统、CPU、内存、Swap、磁盘
@@ -27,6 +28,8 @@
 #      --skip-host    不执行 deploy/01-install-host.sh（Docker、Swap、Nginx 都已经自己配置好时使用）
 #      --yes          不询问，全部取默认值（管理员账号取环境变量 DEVFORGE_ADMIN_USERNAME / DEVFORGE_ADMIN_PASSWORD，
 #                     没有就随机生成，并在最后显示一次密码）。没有终端时自动按这种方式运行
+#      --allow-other-commit   这个目录检出的提交不包含最近一次用 deploy/release.sh 发布的那一个时，仍然按当前检出的内容
+#                             重新构建（默认拒绝：那会把线上换回旧版本）
 #      -h, --help     显示这份说明
 # =============================================================================
 set -Eeuo pipefail
@@ -41,7 +44,7 @@ REBUILD_DISK_MB=3000     # 三个镜像已存在、重新构建（缓存命中�
 RUN_DISK_MB=1500         # 加 --skip-build、不构建镜像时需要的可用空间（数据卷与日志会持续增长，注意留余量）
 LOW_MEM_MB=3500          # 物理内存低于这个数（MB）时，要求有足够的 Swap
 MIN_SWAP_MB=3000
-SKIP_BUILD=0 SKIP_HOST=0 YES=0
+SKIP_BUILD=0 SKIP_HOST=0 YES=0 ALLOW_OTHER_COMMIT=0
 STEP="开始"
 
 say()  { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
@@ -49,7 +52,7 @@ ok()   { printf '    \033[1;32mOK\033[0m   %s\n' "$*"; }
 info() { printf '         %s\n' "$*"; }
 warn() { printf '    \033[1;33m注意\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[1;31m失败\033[0m  %s\n\n' "$*" >&2; exit 1; }
-usage() { sed -n '4,33p' "$0" | sed -E 's/^#( |$)//'; }
+usage() { sed -n '3,32p' "$0" | sed -E 's/^#( |$)//'; }
 
 on_error() {
     local rc=$?
@@ -91,6 +94,7 @@ while [ $# -gt 0 ]; do
         --skip-build) SKIP_BUILD=1 ;;
         --skip-host) SKIP_HOST=1 ;;
         --yes|-y) YES=1 ;;
+        --allow-other-commit) ALLOW_OTHER_COMMIT=1 ;;
         -h|--help) usage; exit 0 ;;
         *) die "未知参数: $1（--help 查看用法）" ;;
     esac
@@ -297,6 +301,17 @@ done
 ok "四个端口都可用（监听地址 $BIND）"
 
 # ---------------------------------------------------------------- 5. 构建
+# 用 deploy/release.sh 发布过之后，线上跑的是那次发布的提交。这个目录检出的内容如果不包含它
+# （还停在旧的分支或提交），在这里重新构建会把线上换回旧版本：先拒绝，并说清楚怎么办（TASK-12）
+if [ "$SKIP_BUILD" != "1" ] && [ -f "$RUN_DIR/releases/CURRENT" ] && git -C "$ROOT" rev-parse --verify --quiet HEAD >/dev/null 2>&1; then
+    REL_COMMIT=""; REL_ID=""
+    read -r REL_COMMIT REL_ID _ < "$RUN_DIR/releases/CURRENT" || true
+    if [ -n "$REL_COMMIT" ] && [ "$REL_COMMIT" != "-" ] && ! git -C "$ROOT" merge-base --is-ancestor "$REL_COMMIT" HEAD >/dev/null 2>&1; then
+        HEAD_COMMIT=$(git -C "$ROOT" rev-parse --short=12 HEAD)
+        [ "$ALLOW_OTHER_COMMIT" = "1" ] || die "这个目录检出的提交是 ${HEAD_COMMIT}，它不包含线上最近一次发布（$REL_ID）部署的提交 ${REL_COMMIT:0:12}。在这里重新构建会把线上换回 ${HEAD_COMMIT}。要升级线上，二选一：先把这个目录更新到要发布的提交（git checkout <提交>）再执行本脚本；或者 bash deploy/release.sh <提交>。确实要按现在检出的内容重新构建，加 --allow-other-commit"
+        warn "按 --allow-other-commit：这个目录检出的提交 ${HEAD_COMMIT} 不包含线上最近一次发布（$REL_ID）的 ${REL_COMMIT:0:12}，重新构建会把线上换成现在检出的内容"
+    fi
+fi
 STEP_NO=5; STEP="构建镜像"; say "5. $STEP"
 if [ "$SKIP_BUILD" = "1" ]; then
     info "按 --skip-build 跳过构建"

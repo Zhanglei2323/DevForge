@@ -141,7 +141,7 @@ ssh -N -L 42617:127.0.0.1:42617 -L 53781:127.0.0.1:53781 -L 53780:127.0.0.1:5378
 
 > 也可以用 IP 直接访问：把安装目录里 `.env`（安装时生成，不在 Git 仓库里）的 `BIND_HOST` 改成 `0.0.0.0`，再执行 `bash deploy/03-up.sh --with-prod`。这样开发环境也会对外暴露，只建议在可信网络里这样做。要长期使用，请按[域名与 HTTPS](docs/DEPLOY.md)配置。
 
-`install.sh` 可以重复执行：已存在的 `.env` 和数据不会被改动；它适用于升级版本和安装中断后重试。全部参数见 `bash install.sh --help`。
+`install.sh` 可以重复执行：已存在的 `.env` 和数据不会被改动；它适用于安装中断后重试。实例已经在运行时要换版本，用 `bash deploy/release.sh <提交号>`（见下面「日常运维」里的更新版本）。全部参数见 `bash install.sh --help`。
 
 ## 模型配置
 
@@ -235,9 +235,11 @@ docker compose --env-file .env ps
 # 查看日志（control / app-dev / app-prod）
 docker compose --env-file .env logs -f --tail=100 control
 
-# 更新版本：拉取新代码后重新执行安装脚本（重新构建镜像、重建容器）
+# 更新版本：实例已经在运行时用安全发布。在独立的目录里构建，健康检查通过后才切换；切换后有问题自动回滚
 git pull
-bash install.sh
+bash deploy/release.sh HEAD            # 发布刚拉下来的提交
+bash deploy/release.sh status          # 现在运行的是哪个镜像、有哪些发布和回滚点
+bash deploy/release.sh rollback <发布编号>   # 回到这次发布之前的版本
 
 # 备份数据（对话、项目、应用代码与版本历史、模型配置）；备份里有密钥，注意保管
 bash deploy/backup.sh backups/$(date +%Y%m%d)
