@@ -27,13 +27,31 @@ cd /app/frontend && pnpm install --silent 2>/dev/null
 cd /app/frontend && pnpm add workbox-window --silent 2>/dev/null
 
 # ---- 构建前端静态文件 ----
+# 先构建到 .vite/dist-new，构建成功才替换 dist：构建失败时保留上一次构建成功的 dist，线上页面还是上一次的版本；
+# 从来没有构建成功过（没有 dist）时，才按原来的办法退回开发模式。
+# 临时目录放在 .vite/ 下：应用仓库的 .gitignore 忽略了 .vite/ 和 dist/（dist/ 只忽略名叫 dist 的目录），所以构建过程中
+# 临时目录不会被控制台当成“未跟踪的新文件”；放在别的名字下（例如 dist.new），构建的那一分钟里正好结束的 AI 任务会把它提交进仓库
 echo "[构建] 构建前端生产版本..."
-cd /app/frontend && npx vite build
+cd /app/frontend
+mkdir -p .vite && chmod 1777 .vite 2>/dev/null
+rm -rf .vite/dist-new
+npx vite build --outDir .vite/dist-new
 BUILD_EXIT=$?
 
-if [ $BUILD_EXIT -ne 0 ]; then
+if [ $BUILD_EXIT -eq 0 ] && [ -f .vite/dist-new/index.html ]; then
+    rm -rf .vite/dist-old
+    [ -d dist ] && mv dist .vite/dist-old
+    mv .vite/dist-new dist
+    rm -rf .vite/dist-old
+elif [ -f dist/index.html ]; then
     echo "[错误] 前端构建失败，退出码: $BUILD_EXIT"
-    echo "[回退] 将以开发模式启动..."
+    echo "[回退] 沿用上一次构建成功的前端（dist）：线上页面保持上一次的版本，后端是这次的代码"
+    rm -rf .vite/dist-new
+    BUILD_EXIT=0
+else
+    echo "[错误] 前端构建失败，退出码: $BUILD_EXIT"
+    echo "[回退] 没有可用的前端构建产物，将以开发模式启动..."
+    rm -rf .vite/dist-new
 fi
 
 # ---- 启动应用后端 ----

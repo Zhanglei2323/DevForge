@@ -43,8 +43,8 @@
 #    R11 控制台里有 AI 任务正在执行：发布先等它结束，任务结束后才切换（切换会重建控制台容器，任务还在时不能切）
 #    R12 任务一直不结束（超过最长等待时间）：不切换，线上没有任何变化，记录如实写明，候选镜像留着可以直接再发；
 #        这样的发布不能“回滚”
-#    R13 发布之前生产环境的前端就构建失败（代码卷里的前端代码有问题，与镜像无关）：发布不会因此判失败、把它算在
-#        这次发布头上，如实提示；把代码改回来之后页面恢复
+#    R13 代码卷里的前端构建失败时：入口脚本沿用上一次构建成功的前端，页面还是上一次的版本（TASK-12-FINAL 起）；
+#        这种情况下发布不会判失败、如实提示；把代码改回来之后重新构建成功
 #
 #  测试会留下：各次发布的记录和回滚点标签（rollback-*、release-*、failed-*）。退出码 = 失败数。
 # =============================================================================
@@ -475,16 +475,25 @@ else
 fi
 
 # ---- R13 --------------------------------------------------------------------------------------------------------
-# 让代码卷里的前端构建失败（在入口文件末尾引用一个不存在的模块），重启生产容器：入口脚本构建失败后退回开发模式，
-# 生产环境只有后端在跑、页面打不开。这是发布之前就有的问题，与镜像无关
+# 让代码卷里的前端构建失败（在入口文件末尾引用一个不存在的模块），重启生产容器。两件事：
+#   ① 入口脚本（TASK-12-FINAL 起）构建失败时沿用上一次构建成功的 dist：线上页面还是上一次的版本，后端以生产模式启动；
+#   ② 发布脚本怎么对待“切换之前线上就是这样”：不因为代码卷里的前端构建失败判发布失败（这是发布之前就有的问题，与镜像无关）。
+#      候选镜像的生产入口健康检查用的是临时数据卷里的模板代码，不受影响
 MAIN=frontend/src/main.js
 prod_ready() { local i; for i in $(seq 1 120); do curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$PORT_PROD/api/app/health" 2>/dev/null && return 0; sleep 2; done; return 1; }
+T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 if [ -n "$(dc exec "${PREFIX}-control" sh -c "cd /app/app && printf '\nimport \"./__release-test-missing.js\"\n' >> $MAIN && git status --porcelain -- $MAIN" 2>/dev/null)" ] \
         && dc restart "${PREFIX}-app-prod" >/dev/null 2>&1 && prod_ready; then
     PRE_OK=0; page_ok && PRE_OK=1
     dist_files=$(dc exec "${PREFIX}-app-prod" sh -c 'ls /app/frontend/dist 2>/dev/null | wc -l' 2>/dev/null || echo '?')
-    echo "  （生产容器现在的日志：$(dc logs --tail 40 "${PREFIX}-app-prod" 2>&1 | grep -E '构建失败|回退|应用后端 - ' | tr '\n' ';' | cut -c1-220)）"
-    echo "  （生产环境首页$([ "$PRE_OK" = 1 ] && echo '仍然能打开' || echo '打不开')；dist 里的文件数：$dist_files）"
+    plog=$(dc logs --since "$T0" "${PREFIX}-app-prod" 2>&1 || true)
+    KEPT=0; case "$plog" in *沿用上一次构建成功的前端*) KEPT=1 ;; esac
+    PROD_MODE=0; case "$plog" in *'应用后端 - 生产模式'*) PROD_MODE=1 ;; esac
+    echo "  （生产容器这一次启动的日志：$(printf '%s' "$plog" | grep -E '构建失败|回退|应用后端 - ' | tr '\n' ';' | cut -c1-220)）"
+    echo "  （生产环境首页$([ "$PRE_OK" = 1 ] && echo '能打开' || echo '打不开')；dist 里的文件数：$dist_files）"
+    record "R13 前端构建失败时沿用上一次构建成功的前端：页面仍然是上一次的版本（能打开），后端以生产模式启动" \
+        "$([ "$KEPT" = 1 ] && [ "$PRE_OK" = 1 ] && [ "$PROD_MODE" = 1 ] && echo 1 || echo 0)" \
+        "日志里有“沿用上一次构建成功的前端”=$KEPT；页面能打开=$PRE_OK；以生产模式启动=$PROD_MODE；dist 里的文件数：$dist_files"
     rl r13-broken-frontend --images "$(image_of control):latest" "$VARIANT-app" --yes --skip-app-check
     ID13=$(release_id "$out")
     ok=1; [ "$rc" = 0 ] || ok=0
@@ -494,14 +503,17 @@ if [ -n "$(dc exec "${PREFIX}-control" sh -c "cd /app/app && printf '\nimport \"
     marker_there || ok=0
     record "R13 发布之前生产环境的前端就构建失败：发布不因此判失败，如实提示“切换之前就是这样”" $ok \
         "退出码 $rc；发布前页面能打开=$PRE_OK；有提示=$warned；记录 $(record_result "$ID13")"
-    # 把代码改回来，页面必须恢复
+    # 把代码改回来：必须重新构建成功（不再是“沿用”），页面正常，代码卷里没有留下测试的改动和临时目录
     dc exec "${PREFIX}-control" sh -c "cd /app/app && git checkout -- $MAIN" >/dev/null 2>&1
+    T1=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     dc restart "${PREFIX}-app-prod" >/dev/null 2>&1; prod_ready
     ok=1; page_ok || ok=0
+    case "$(dc logs --since "$T1" "${PREFIX}-app-prod" 2>&1 || true)" in *沿用上一次构建成功的前端*|*前端构建失败*) ok=0 ;; esac
     [ -z "$(dc exec "${PREFIX}-control" sh -c "cd /app/app && git status --porcelain -- $MAIN" 2>/dev/null)" ] || ok=0
-    record "R13 把前端代码改回来之后：生产环境的页面恢复，代码卷里没有留下测试的改动" $ok
+    [ -z "$(dc exec "${PREFIX}-app-prod" sh -c 'ls -d /app/frontend/.vite/dist-new /app/frontend/.vite/dist-old 2>/dev/null' 2>/dev/null)" ] || ok=0
+    record "R13 把前端代码改回来之后：重新构建成功，生产环境的页面正常，代码卷里没有留下测试的改动和临时目录" $ok
 else
-    record "R13 发布之前生产环境的前端就构建失败：发布不因此判失败" 0 "没能让代码卷里的前端构建失败（测试环境的问题）"
+    record "R13 前端构建失败时沿用上一次构建成功的前端" 0 "没能让代码卷里的前端构建失败（测试环境的问题）"
     dc exec "${PREFIX}-control" sh -c "cd /app/app && git checkout -- $MAIN" >/dev/null 2>&1
 fi
 
