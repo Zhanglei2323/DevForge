@@ -480,7 +480,10 @@ if [ "$GUARD" = 1 ] && grep -q "allow-other-commit" "$REPO/install.sh" 2>/dev/nu
     cp "$REPO/install.sh" "$INSTALL/deploy/.run/release-test-install.sh"
     on_old_commit() { git -C "$INSTALL" checkout -q -- install.sh; git -C "$INSTALL" checkout -q "$OLD_COMMIT" && cp "$INSTALL/deploy/.run/release-test-install.sh" "$INSTALL/install.sh"; }
     back_to_head()   { git -C "$INSTALL" checkout -q -- install.sh; git -C "$INSTALL" checkout -q "$HEAD0"; }
-    run_install() { (cd "$INSTALL" && bash install.sh --yes --skip-host > "deploy/.run/release-test-$1.log" 2>&1); echo "$?"; }     # 只输出退出码
+    run_install() {     # $1=日志的名字  其余=给 install.sh 的参数。只输出退出码
+        local name=$1; shift
+        (cd "$INSTALL" && bash install.sh --yes --skip-host "$@" > "deploy/.run/release-test-$name.log" 2>&1); echo "$?"
+    }
     lates=(); for s in $SERVICES; do lates+=("$(latest "$s")"); done
     newest_rec()    { sed -n 's/^REL_COMMIT=//p' "$RUN_DIR/$1/release.env" 2>/dev/null; }
     current_commit() { read -r c _ < "$RUN_DIR/CURRENT" 2>/dev/null && printf '%s' "$c"; }
@@ -531,7 +534,7 @@ if [ "$GUARD" = 1 ] && grep -q "allow-other-commit" "$REPO/install.sh" 2>/dev/nu
         "退出码 $rc；CURRENT 里的提交 $(current_commit | cut -c1-12)；记录 $(record_result "$ID9D")"
 
     # e. 明确加 --allow-other-commit：有提示，按现在检出的（旧）内容重新构建，latest 被换掉
-    on_old_commit; rc_e=$(run_install install-allow)
+    on_old_commit; rc_e=$(run_install install-allow --allow-other-commit)
     ok=1; [ "$rc_e" = 0 ] && grep -q "按 --allow-other-commit" "$INSTALL/deploy/.run/release-test-install-allow.log" 2>/dev/null || ok=0
     moved=1; moved_latest || moved=0          # 上一个提交和最近的提交构建出来的镜像内容相同时（只改了脚本和文档），latest 指向的内容不会变
     record "R9 install.sh 加 --allow-other-commit：有提示，按现在检出的内容重新构建" $ok "退出码 $rc_e；latest 的内容变了=$([ "$moved" = 1 ] && echo 是 || echo 否)（这两个提交构建出来的镜像内容相同，所以没有变是正常的）"
